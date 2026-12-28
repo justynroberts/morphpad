@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,13 +21,18 @@ import (
 //	host -> pad  {"t":"ping"}
 //	pad  -> host {"t":"hello","w":320,"h":240,"fw":"0.1.0"}
 //	pad  -> host {"t":"press","i":3,"id":7}
+//	pad  -> host {"t":"pong"}
+//	host -> pad  {"t":"wifi","ssid":"..","pass":".."}   (USB only, stored on the pad)
+//	pad  -> host {"t":"wifi","state":"up","ip":"192.168.1.40"}
 type padMsg struct {
-	T  string `json:"t"`
-	I  int    `json:"i"`
-	ID int    `json:"id"`
-	W  int    `json:"w"`
-	H  int    `json:"h"`
-	FW string `json:"fw"`
+	T     string `json:"t"`
+	I     int    `json:"i"`
+	ID    int    `json:"id"`
+	W     int    `json:"w"`
+	H     int    `json:"h"`
+	FW    string `json:"fw"`
+	State string `json:"state"`
+	IP    string `json:"ip"`
 }
 
 type wireKey struct {
@@ -65,6 +71,8 @@ type Link struct {
 	port      string
 	mu        sync.Mutex
 	conn      io.ReadWriteCloser
+	isTCP     bool
+	lastRx    atomic.Int64
 	OnConnect func()
 	OnMsg     func(padMsg)
 }
@@ -78,20 +86,46 @@ func findPort() (string, error) {
 	return "", fmt.Errorf("no USB serial device found")
 }
 
+// dial tries each comma separated candidate in order, so
+// "auto,tcp:morphpad.local:7791" means USB when plugged in, WiFi otherwise.
 func (l *Link) dial() (io.ReadWriteCloser, string, error) {
-	p := l.port
-	if strings.HasPrefix(p, "tcp:") {
-		c, err := net.DialTimeout("tcp", strings.TrimPrefix(p, "tcp:"), 2*time.Second)
-		return c, p, err
-	}
-	if p == "" || p == "auto" {
+	var lastErr error
+	for _, p := range strings.Split(l.port, ",") {
+		p = strings.TrimSpace(p)
+		var c io.ReadWriteCloser
 		var err error
-		if p, err = findPort(); err != nil {
-			return nil, "", err
+		if strings.HasPrefix(p, "tcp:") {
+			c, err = net.DialTimeout("tcp", strings.TrimPrefix(p, "tcp:"), 2*time.Second)
+		} else {
+			if p == "" || p == "auto" {
+				p, err = findPort()
+			}
+			if err == nil {
+				c, err = openSerial(p, 115200)
+			}
 		}
+		if err == nil {
+			return c, p, nil
+		}
+		lastErr = err
 	}
-	c, err := openSerial(p, 115200)
-	return c, p, err
+	return nil, "", lastErr
+}
+
+// Ping keeps the pad's host indicator lit and, over TCP, notices a pad that
+// has gone away. A powered-off pad never closes its socket, so silence is the
+// only signal we get.
+func (l *Link) Ping() {
+	l.mu.Lock()
+	c := l.conn
+	stale := c != nil && l.isTCP && time.Since(time.Unix(0, l.lastRx.Load())) > 10*time.Second
+	l.mu.Unlock()
+	if stale {
+		log.Printf("pad: no reply for 10s, reconnecting")
+		c.Close()
+		return
+	}
+	l.Send([]byte(`{"t":"ping"}`))
 }
 
 func (l *Link) Send(b []byte) {
@@ -119,8 +153,10 @@ func (l *Link) Run() {
 		}
 		lastErr = ""
 		log.Printf("pad: connected on %s", name)
+		l.lastRx.Store(time.Now().UnixNano())
 		l.mu.Lock()
 		l.conn = c
+		l.isTCP = strings.HasPrefix(name, "tcp:")
 		l.mu.Unlock()
 		if l.OnConnect != nil {
 			l.OnConnect()
@@ -134,7 +170,11 @@ func (l *Link) Run() {
 				continue
 			}
 			var m padMsg
-			if json.Unmarshal([]byte(line), &m) == nil && m.T != "" && l.OnMsg != nil {
+			if json.Unmarshal([]byte(line), &m) != nil || m.T == "" {
+				continue
+			}
+			l.lastRx.Store(time.Now().UnixNano())
+			if l.OnMsg != nil {
 				l.OnMsg(m)
 			}
 		}

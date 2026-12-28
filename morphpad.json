@@ -1,5 +1,6 @@
 {
   // auto finds the first USB serial device. Or "/dev/cu.usbserial-110", or "tcp:127.0.0.1:7791" for the simulator.
+  // Wireless: "tcp:morphpad.local:7791". Both, USB preferred: "auto,tcp:morphpad.local:7791".
   "port": "auto",
   "theme": "dark",        // dark | light
   "cols": 4,

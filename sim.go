@@ -55,7 +55,16 @@ func runSim(args []string) {
 		sc.Buffer(make([]byte, 4096), 64*1024)
 		for sc.Scan() {
 			var l wireLayout
-			if json.Unmarshal(sc.Bytes(), &l) != nil || l.T != "layout" {
+			if json.Unmarshal(sc.Bytes(), &l) != nil {
+				continue
+			}
+			switch l.T {
+			case "ping":
+				fmt.Fprintln(c, `{"t":"pong"}`)
+			case "wifi":
+				fmt.Fprintln(c, `{"t":"wifi","state":"up","ip":"127.0.0.1"}`)
+			}
+			if l.T != "layout" {
 				continue
 			}
 			mu.Lock()

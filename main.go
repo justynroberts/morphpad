@@ -18,8 +18,12 @@ func main() {
 		runSim(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "wifi" {
+		runWifi(os.Args[2:])
+		return
+	}
 	cfgPath := flag.String("config", "morphpad.json", "config file")
-	port := flag.String("port", "", "override port: auto, /dev/cu.xxx or tcp:host:port")
+	port := flag.String("port", "", "override port: auto, /dev/cu.xxx, tcp:host:port, or a comma separated fallback list")
 	dry := flag.Bool("dry-run", false, "log actions instead of running them")
 	verbose := flag.Bool("v", false, "log every focus change")
 	flag.Parse()
@@ -52,6 +56,8 @@ func main() {
 		case "hello":
 			log.Printf("pad: %dx%d fw %s", m.W, m.H, m.FW)
 			push()
+		case "wifi":
+			log.Printf("pad: wifi %s %s", m.State, m.IP)
 		case "press":
 			mu.Lock()
 			var k *Key
@@ -70,7 +76,7 @@ func main() {
 	go link.Run()
 	go func() {
 		for range time.Tick(3 * time.Second) {
-			link.Send([]byte(`{"t":"ping"}`))
+			link.Ping()
 		}
 	}()
 
