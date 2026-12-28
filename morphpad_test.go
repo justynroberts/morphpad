@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCombo(t *testing.T) {
@@ -287,10 +289,19 @@ func runMacro(t *testing.T, r *Runner, src string) (typed []string, err error) {
 	fakeMu.Lock()
 	fakeTyped = nil
 	fakeMu.Unlock()
-	r.runJob(job{steps, macroUI{done: func(e error, _ bool) { err = e }}})
+	r.runJob(job{steps: steps, ui: macroUI{done: func(e error, _ bool) { err = e }}, tag: "t"})
 	fakeMu.Lock()
 	defer fakeMu.Unlock()
-	return append([]string{}, fakeTyped...), err
+	// Text is typed in chunks so it can be cancelled; stitch it back for comparing.
+	// Consecutive type steps therefore run together here.
+	for _, e := range fakeTyped {
+		if n := len(typed); n > 0 && strings.HasPrefix(e, "type:") && strings.HasPrefix(typed[n-1], "type:") {
+			typed[n-1] += strings.TrimPrefix(e, "type:")
+			continue
+		}
+		typed = append(typed, e)
+	}
+	return typed, err
 }
 
 func TestMacros(t *testing.T) {
@@ -309,7 +320,7 @@ func TestMacros(t *testing.T) {
 	t.Setenv("TEST_KEY", "sk-test")
 	asked := ""
 	r := &Runner{dir: t.TempDir()}
-	r.Ask = func(title string, c []string) (string, bool) { asked = title; return c[1], true }
+	r.Ask = func(_ context.Context, title string, c []string) (string, bool) { asked = title; return c[1], true }
 	r.Focus = func() Focus { return Focus{Bundle: "com.me.app", Title: "Export done", URL: "http://x"} }
 	r.Live = func(n string) string { return map[string]string{"build": "failing"}[n] }
 	r.AI = func() AIConfig {
@@ -345,7 +356,7 @@ func TestMacros(t *testing.T) {
 	if err != nil || asked != "Deploy com.me.app where?" {
 		t.Errorf("ask: %v %q", err, asked)
 	}
-	if got := strings.Join(typed, ","); got != "type:production,type:production,type:Export done@http://x" {
+	if got := strings.Join(typed, ","); got != "type:productionproductionExport done@http://x" {
 		t.Errorf("ask/repeat/if: %s", got)
 	}
 
@@ -371,7 +382,7 @@ func TestMacros(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"type:sys\n\npiped", "type:m1|Bearer sk-test|system|q", "key:9:0x100000"}
+	want := []string{"type:sys\n\npipedm1|Bearer sk-test|system|q", "key:9:0x100000"}
 	if strings.Join(typed, ",") != strings.Join(want, ",") {
 		t.Errorf("ai: %q", typed)
 	}
@@ -387,6 +398,46 @@ func TestMacros(t *testing.T) {
 		var s Step
 		if json.Unmarshal([]byte(bad), &s) == nil && s.validate() == nil {
 			t.Errorf("should not validate: %s", bad)
+		}
+	}
+}
+
+func TestCancel(t *testing.T) {
+	r := &Runner{dir: t.TempDir()}
+	done := make(chan error, 1)
+	var steps Steps
+	json.Unmarshal([]byte(`[{"shell": "sleep 20"}, {"type": "never"}]`), &steps)
+	start := time.Now()
+	go r.runJob(job{steps: steps, ui: macroUI{done: func(e error, _ bool) { done <- e }}, tag: "a#1"})
+	time.Sleep(150 * time.Millisecond)
+	if r.CancelIfRunning("a#1", time.Second) {
+		t.Error("too young to cancel: a quick second tap should queue, not cancel")
+	}
+	if r.CancelIfRunning("other#2", 0) {
+		t.Error("a different tile must not cancel it")
+	}
+	if !r.CancelIfRunning("a#1", 0) {
+		t.Fatal("should cancel")
+	}
+	select {
+	case err := <-done:
+		if err != nil || time.Since(start) > 5*time.Second {
+			t.Errorf("cancel: %v after %s", err, time.Since(start))
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("macro didn't stop")
+	}
+}
+
+func TestTriggersValidate(t *testing.T) {
+	ok := `{"triggers":[{"on":"every","every":60,"do":{"notify":"x"}},{"on":"value","name":"build","matches":"fail","do":[{"notify":"{{live.build}}"}]},{"on":"unlock","do":{"goto":"auto"}}]}`
+	if _, err := ParseConfig([]byte(ok)); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{`{"triggers":[{"on":"every","every":1,"do":{"notify":"x"}}]}`, `{"triggers":[{"on":"layout","do":{"notify":"x"}}]}`,
+		`{"triggers":[{"on":"sometimes","do":{"notify":"x"}}]}`, `{"triggers":[{"on":"start"}]}`, `{"brightness":5}`} {
+		if _, err := ParseConfig([]byte(bad)); err == nil {
+			t.Errorf("should not load: %s", bad)
 		}
 	}
 }

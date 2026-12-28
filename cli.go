@@ -221,7 +221,9 @@ func runSet(args []string) {
 		die(err)
 	}
 	body := strings.Join(fs.Args()[1:], "\n")
-	resp, err := http.Post("http://"+cfg.API+"/set/"+fs.Arg(0), "text/plain", bytes.NewBufferString(body))
+	req, _ := http.NewRequest(http.MethodPost, "http://"+cfg.API+"/set/"+fs.Arg(0), bytes.NewBufferString(body))
+	req.Header.Set("X-Morphpad-Token", tokenGet(cfg.dir))
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		die("is the daemon running?", err)
 	}

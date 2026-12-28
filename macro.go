@@ -37,6 +37,7 @@ var errStopped = errors.New("stopped")
 var varRef = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*\}\}`)
 
 type macroRun struct {
+	ctx     context.Context
 	r       *Runner
 	ui      macroUI
 	vars    map[string]string
@@ -45,8 +46,23 @@ type macroRun struct {
 }
 
 func (r *Runner) runJob(j job) {
-	m := &macroRun{r: r, ui: j.ui, vars: map[string]string{}, start: time.Now()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := &macroRun{ctx: ctx, r: r, ui: j.ui, vars: map[string]string{}, start: time.Now()}
+	for k, v := range j.vars {
+		m.vars[k] = v
+	}
+	r.mu.Lock()
+	r.curTag, r.curCancel, r.curStart = j.tag, cancel, m.start
+	r.mu.Unlock()
 	err := m.runSteps(j.steps, true)
+	r.mu.Lock()
+	r.curCancel = nil
+	r.mu.Unlock()
+	if ctx.Err() != nil {
+		log.Printf("macro cancelled")
+		err = nil
+	}
 	if errors.Is(err, errStopped) {
 		err = nil
 	}
@@ -172,6 +188,9 @@ func (m *macroRun) expand(s string, mode int, env *[]string) (string, error) {
 
 func (m *macroRun) step(s Step) error {
 	r := m.r
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
 	if r.dryRun {
 		log.Printf("dry-run: %s", s.kind())
 		return nil
@@ -197,16 +216,25 @@ func (m *macroRun) step(s Step) error {
 		if t, err = raw(s.Type); err != nil {
 			return err
 		}
-		typeText(t)
+		// In chunks, so a long paste-by-typing can be cancelled part way.
+		runes := []rune(t)
+		for len(runes) > 0 && m.ctx.Err() == nil {
+			n := min(len(runes), 24)
+			typeText(string(runes[:n]))
+			runes = runes[n:]
+		}
 	case "wait":
-		time.Sleep(time.Duration(s.Wait) * time.Millisecond)
+		select {
+		case <-time.After(time.Duration(s.Wait) * time.Millisecond):
+		case <-m.ctx.Done():
+		}
 	case "shell":
 		var env []string
 		var cmd string
 		if cmd, err = m.expand(s.Shell, modeShell, &env); err != nil {
 			return err
 		}
-		c := exec.Command(userShell(), "-lc", cmd)
+		c := m.cmd(userShell(), "-lc", cmd)
 		c.Dir = r.dir
 		c.Env = append(append(os.Environ(), "PATH="+toolPath()), env...)
 		out, err = runOut(c)
@@ -216,22 +244,22 @@ func (m *macroRun) step(s Step) error {
 		if script, err = m.expand(s.AppleScript, modeAppleScript, nil); err != nil {
 			return err
 		}
-		out, err = runOut(exec.Command("osascript", "-e", script))
+		out, err = runOut(m.cmd("osascript", "-e", script))
 		produced = true
 	case "shortcut":
-		_, err = runOut(exec.Command("shortcuts", "run", s.Shortcut))
+		_, err = runOut(m.cmd("shortcuts", "run", s.Shortcut))
 	case "open":
 		var app string
 		if app, err = raw(s.Open); err != nil {
 			return err
 		}
-		_, err = runOut(exec.Command("open", "-a", app))
+		_, err = runOut(m.cmd("open", "-a", app))
 	case "url":
 		var u string
 		if u, err = raw(s.URL); err != nil {
 			return err
 		}
-		_, err = runOut(exec.Command("open", u))
+		_, err = runOut(m.cmd("open", u))
 	case "goto":
 		var name string
 		if name, err = raw(s.Goto); err != nil {
@@ -264,7 +292,7 @@ func (m *macroRun) step(s Step) error {
 		if t, err = m.expand(s.Notify, modeAppleScript, nil); err != nil {
 			return err
 		}
-		_, err = runOut(exec.Command("osascript", "-e", `display notification "`+t+`" with title "morphpad"`))
+		_, err = runOut(m.cmd("osascript", "-e", `display notification "`+t+`" with title "morphpad"`))
 	case "stop":
 		log.Printf("macro: stop: %s", s.Stop)
 		return errStopped
@@ -286,7 +314,7 @@ func (m *macroRun) step(s Step) error {
 		if r.Ask == nil {
 			return fmt.Errorf("ask: no pad to ask on")
 		}
-		pick, ok := r.Ask(title, s.Choices)
+		pick, ok := r.Ask(m.ctx, title, s.Choices)
 		if !ok {
 			log.Printf("macro: %q cancelled on the pad", title)
 			return errStopped
@@ -333,6 +361,13 @@ func (m *macroRun) step(s Step) error {
 	return nil
 }
 
+// cmd builds a command that dies with the macro if it's cancelled.
+func (m *macroRun) cmd(name string, args ...string) *exec.Cmd {
+	c := exec.CommandContext(m.ctx, name, args...)
+	c.WaitDelay = time.Second
+	return c
+}
+
 func (m *macroRun) waitFor(w *WaitSpec) error {
 	app, _ := ciRegex(w.App)
 	title, _ := ciRegex(w.Title)
@@ -347,6 +382,9 @@ func (m *macroRun) waitFor(w *WaitSpec) error {
 			if (app == nil || app.MatchString(f.Bundle)) && (title == nil || title.MatchString(f.Title)) {
 				return nil
 			}
+		}
+		if err := m.ctx.Err(); err != nil {
+			return err
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("nothing matching app %q title %q came to the front in %s", w.App, w.Title, timeout)
@@ -368,7 +406,7 @@ func (m *macroRun) ai(with, model, system, prompt string) (string, error) {
 	if p == nil {
 		return "", fmt.Errorf("unknown provider %q", with)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(m.ctx, 3*time.Minute)
 	defer cancel()
 
 	if len(p.Cmd) > 0 {
@@ -380,6 +418,7 @@ func (m *macroRun) ai(with, model, system, prompt string) (string, error) {
 			args = append(args, prompt)
 		}
 		c := exec.CommandContext(ctx, p.Cmd[0], args...)
+		c.WaitDelay = time.Second
 		c.Env = append(os.Environ(), "PATH="+toolPath())
 		c.Dir = m.r.dir
 		if p.Stdin {

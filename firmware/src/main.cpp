@@ -11,9 +11,10 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <mbedtls/base64.h>
+#include <mbedtls/md.h>
 #include "board.hpp"
 
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.8.0"
 #define MAX_KEYS 32
 #define MAX_ICONS 64
 #define HOST_TIMEOUT_MS 10000
@@ -61,8 +62,13 @@ static int pressed = -1; // -1 none, >=0 tile slot on this page, -2 nav, -3 the 
 static int dimAfterS = 0;
 static bool dimmed = false;
 static uint32_t lastActiveMs = 0;
-#define BRIGHT 200
 #define DIM 24
+static int bright = 200;       // set by the host with each layout
+static bool swipeOn = false;   // swipe to page; keys then fire on release
+static bool blanked = false;   // Mac locked or asleep: screen off, touches ignored
+static String token;           // pairing token, set over USB; empty means unpaired
+static bool tcpAuthed = false; // the TCP host has proved it holds the token
+static char nonce[33];
 
 static Preferences prefs;
 static WiFiServer server(TCP_PORT);
@@ -87,9 +93,22 @@ static int cellH() { return (lcd.height() - headerH() - navH()) / rows; }
 static const lgfx::IFont *labelFont() { return big() ? (const lgfx::IFont *)&fonts::FreeSansBold18pt7b : (const lgfx::IFont *)&fonts::FreeSansBold9pt7b; }
 static const lgfx::IFont *smallFont() { return big() ? (const lgfx::IFont *)&fonts::FreeSans9pt7b : (const lgfx::IFont *)&fonts::Font0; }
 
+// HMAC-SHA256 as hex. Each side signs the other's nonce with the pairing
+// token, so the token itself never crosses the network.
+static String hmacHex(const String &key, const String &msg) {
+  uint8_t out[32];
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)key.c_str(), key.length(),
+                  (const uint8_t *)msg.c_str(), msg.length(), out);
+  char hex[65];
+  for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", out[i]);
+  return String(hex);
+}
+
 static void sendHello(Stream &to) {
-  to.printf("{\"t\":\"hello\",\"w\":%d,\"h\":%d,\"fw\":\"%s\",\"ic\":%d,\"ip\":\"%s\"}\n", (int)lcd.width(),
-            (int)lcd.height(), FW_VERSION, iconSize(), wifiUp ? WiFi.localIP().toString().c_str() : "");
+  bool net = &to != &Serial;
+  to.printf("{\"t\":\"hello\",\"w\":%d,\"h\":%d,\"fw\":\"%s\",\"ic\":%d,\"ip\":\"%s\",\"auth\":%s,\"n\":\"%s\"}\n",
+            (int)lcd.width(), (int)lcd.height(), FW_VERSION, iconSize(),
+            wifiUp ? WiFi.localIP().toString().c_str() : "", (net && token.length()) ? "true" : "false", net ? nonce : "");
 }
 
 // ---- icons ----------------------------------------------------------------
@@ -338,6 +357,20 @@ static void handleLine(const String &s, Stream &from) {
   const char *t = doc["t"] | "";
   if (!*t) return;
 
+  // A paired pad takes nothing from the network until the host has proved it
+  // holds the token. The one message it will read is that proof.
+  if (&from != &Serial && token.length() && !tcpAuthed) {
+    if (strcmp(t, "auth")) return;
+    String mac = doc["mac"] | "";
+    if (mac.length() != 64 || mac != hmacHex(token, nonce)) {
+      client.stop();
+      return;
+    }
+    tcpAuthed = true;
+    from.printf("{\"t\":\"authok\",\"mac\":\"%s\"}\n", hmacHex(token, String((const char *)(doc["n"] | ""))).c_str());
+    return;
+  }
+
   // Credentials are only accepted over the cable, never from the network.
   if (!strcmp(t, "wifi")) {
     if (&from != &Serial) return;
@@ -345,10 +378,13 @@ static void handleLine(const String &s, Stream &from) {
     if (*ssid) {
       prefs.putString("ssid", ssid);
       prefs.putString("pass", (const char *)(doc["pass"] | ""));
+      prefs.putString("token", (const char *)(doc["token"] | ""));
     } else {
       prefs.remove("ssid");
       prefs.remove("pass");
+      prefs.remove("token");
     }
+    token = prefs.getString("token", "");
     startWifi();
     if (!hostUp) drawWaiting();
     return;
@@ -362,6 +398,11 @@ static void handleLine(const String &s, Stream &from) {
   if (!strcmp(t, "ping")) {
     from.print("{\"t\":\"pong\"}\n");
     if (changed && layoutId) drawHeader();
+  } else if (!strcmp(t, "blank")) {
+    blanked = doc["on"] | false;
+    dimmed = false;
+    lastActiveMs = millis();
+    lcd.setBrightness(blanked ? 0 : bright);
   } else if (!strcmp(t, "icon")) {
     storeIcon(doc["n"] | "", doc["w"] | 0, doc["h"] | 0, doc["d"] | "");
   } else if (!strcmp(t, "iconclear")) {
@@ -381,6 +422,12 @@ static void handleLine(const String &s, Stream &from) {
     pinned = doc["pin"] | false;
     menuOpen = doc["menu"] | false;
     dimAfterS = doc["dim"] | 0;
+    swipeOn = doc["sw"] | false;
+    int br = constrain((int)(doc["br"] | 200), 10, 255);
+    if (br != bright) {
+      bright = br;
+      if (!blanked && !dimmed) lcd.setBrightness(bright);
+    }
     strlcpy(layoutName, doc["name"] | "", sizeof(layoutName));
     JsonArray arr = doc["keys"].as<JsonArray>();
     nKeys = min((int)arr.size(), MAX_KEYS);
@@ -443,6 +490,8 @@ static void pollWifi() {
     client = c;
     client.setNoDelay(true);
     tcpLine = "";
+    tcpAuthed = false;
+    for (int i = 0; i < 4; i++) sprintf(nonce + i * 8, "%08x", (unsigned)esp_random());
     sendHello(client);
   }
   if (client.connected()) pump(client, tcpLine);
@@ -451,60 +500,79 @@ static void pollWifi() {
 // ---- touch ----------------------------------------------------------------
 
 static int navBtn = -1;
+static int32_t startX = 0, lastX = 0;
 
+static void turnPage(int dir) {
+  if (pages() < 2) return;
+  page = (page + (dir < 0 ? pages() - 1 : 1)) % pages();
+  drawPage();
+}
+
+// pressed: -1 nothing, >=0 a tile slot on this page, -2 a nav button,
+// -3 the touch that woke a dimmed screen, -4 a touch on an empty tile (only
+// tracked so a swipe can start there).
 static void pollTouch() {
-  if (!hostUp || !layoutId) return;
+  if (!hostUp || !layoutId || blanked) return;
   int32_t tx = 0, ty = 0;
   bool touching = lcd.getTouch(&tx, &ty) > 0;
   uint32_t now = millis();
   if (touching) {
     lastTouchMs = lastActiveMs = now;
+    lastX = tx;
     if (dimmed) {
       // The first touch on a dimmed screen only wakes it.
       dimmed = false;
-      lcd.setBrightness(BRIGHT);
+      lcd.setBrightness(bright);
       pressed = -3;
       return;
     }
-    if (pressed >= 0 && keys[pressedKey].hold && !holdSent && now - pressStartMs > HOLD_MS) {
+    bool moved = abs(lastX - startX) > lcd.width() / 10;
+    if (pressed >= 0 && keys[pressedKey].hold && !holdSent && !moved && now - pressStartMs > HOLD_MS) {
       holdSent = true;
       host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d,\"hold\":true}\n", pressedKey, layoutId);
       drawKey(pressed, false); // the tile pops back up the moment the hold registers
     }
     if (pressed != -1 || ty < headerH()) return;
+    startX = tx;
     if (ty >= lcd.height() - navH()) {
       navBtn = constrain((int)(tx / (lcd.width() / 3)), 0, 2);
       pressed = -2;
       drawNav(navBtn);
-      if (navBtn == 1) {
+      if (navBtn == 1)
         host->printf("{\"t\":\"menu\",\"id\":%d}\n", layoutId);
-      } else if (pages() > 1) {
-        page = (page + (navBtn == 0 ? pages() - 1 : 1)) % pages();
-        drawPage();
-      }
+      else
+        turnPage(navBtn == 0 ? -1 : 1);
       return;
     }
     int c = tx / cellW(), r = (ty - headerH()) / cellH();
     if (c < 0 || c >= cols || r < 0 || r >= rows) return;
     int slot = r * cols + c, i = page * perPage() + slot;
-    if (i >= nKeys || !keys[i].used) return;
+    if (i >= nKeys || !keys[i].used) {
+      if (swipeOn) pressed = -4;
+      return;
+    }
     pressed = slot;
     pressedKey = i;
     pressStartMs = now;
     holdSent = false;
-    // Keys without a hold action fire on touch-down, so they feel instant.
-    if (!keys[i].hold) host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", i, layoutId);
+    // A key fires on touch-down, so it feels instant, unless it has to wait to
+    // see what the finger does next: it has a hold action, or swiping is on.
+    if (!keys[i].hold && !swipeOn) host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", i, layoutId);
     drawKey(slot, true);
   } else if (pressed != -1 && now - lastTouchMs > 60) {
     // 60ms of no contact before release, resistive panels flicker.
-    if (pressed == -2)
-      drawNav(-1);
-    else if (pressed >= 0) {
-      if (keys[pressedKey].hold && !holdSent)
-        host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", pressedKey, layoutId);
-      drawKey(pressed, false);
-    }
+    int was = pressed;
     pressed = -1;
+    bool swiped = swipeOn && (was >= 0 || was == -4) && abs(lastX - startX) > lcd.width() / 4;
+    if (was == -2) {
+      drawNav(-1);
+    } else if (swiped) {
+      turnPage(lastX < startX ? 1 : -1); // drag left for the next page
+    } else if (was >= 0) {
+      if ((keys[pressedKey].hold || swipeOn) && !holdSent)
+        host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", pressedKey, layoutId);
+      drawKey(was, false);
+    }
   }
 }
 
@@ -512,9 +580,11 @@ void setup() {
   Serial.setRxBufferSize(16384); // layouts and icons arrive as long single lines
   Serial.begin(BAUD);
   prefs.begin("morphpad", false);
+  token = prefs.getString("token", "");
+  nonce[0] = 0;
   lcd.init();
   lcd.setRotation(PAD_ROTATION);
-  lcd.setBrightness(BRIGHT);
+  lcd.setBrightness(bright);
   startWifi();
   drawWaiting();
   sendHello(Serial);
@@ -532,7 +602,7 @@ void loop() {
     host = &Serial;
     drawWaiting();
   }
-  if (dimAfterS > 0 && !dimmed && now - lastActiveMs > (uint32_t)dimAfterS * 1000) {
+  if (dimAfterS > 0 && !dimmed && !blanked && now - lastActiveMs > (uint32_t)dimAfterS * 1000) {
     dimmed = true;
     lcd.setBrightness(DIM);
   }

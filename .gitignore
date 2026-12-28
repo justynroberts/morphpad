@@ -2,3 +2,4 @@
 /dist/
 .pio/
 .DS_Store
+.morphpad-token

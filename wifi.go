@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -18,7 +19,9 @@ func runWifi(args []string) {
 	port := fs.String("port", "auto", "serial port of the pad (it has to be on USB for this)")
 	ssid := fs.String("ssid", "", "network name")
 	forget := fs.Bool("forget", false, "erase the stored network and go back to USB only")
+	cfgPath := fs.String("config", "morphpad.json", "config file (its folder is where the pairing token is kept off macOS)")
 	fs.Parse(args)
+	dir := filepath.Dir(*cfgPath)
 	if *ssid == "" && !*forget {
 		fmt.Fprintln(os.Stderr, "usage: morphpad wifi -ssid NAME   |   morphpad wifi -forget")
 		os.Exit(2)
@@ -69,13 +72,25 @@ func runWifi(args []string) {
 
 	// Opening the port reboots most ESP32 boards, so wait for it to come back.
 	waitFor("hello", 6*time.Second)
-	b, _ := json.Marshal(map[string]string{"t": "wifi", "ssid": *ssid, "pass": pass})
+	// Pair at the same time: a fresh token, stored here and handed to the pad
+	// over the cable. From then on each side has to prove it holds it.
+	token := ""
+	if !*forget {
+		var terr error
+		if token, terr = tokenNew(dir); terr != nil {
+			fmt.Fprintln(os.Stderr, "couldn't store a pairing token:", terr)
+			os.Exit(1)
+		}
+	} else {
+		tokenForget(dir)
+	}
+	b, _ := json.Marshal(map[string]string{"t": "wifi", "ssid": *ssid, "pass": pass, "token": token})
 	if _, err := c.Write(append(b, '\n')); err != nil {
 		fmt.Fprintln(os.Stderr, "write failed:", err)
 		os.Exit(1)
 	}
 	if *forget {
-		fmt.Println("stored network erased, pad is USB only")
+		fmt.Println("stored network and pairing token erased, pad is USB only")
 		return
 	}
 	fmt.Println("joining", *ssid, "...")
@@ -84,7 +99,7 @@ func runWifi(args []string) {
 		fmt.Fprintln(os.Stderr, "the pad couldn't join. Check the name and password, and that the network is 2.4GHz.")
 		os.Exit(1)
 	}
-	fmt.Printf("joined, pad is at %s\nset \"port\": \"auto,tcp:morphpad.local:7791\" in morphpad.json\n", m.IP)
+	fmt.Printf("joined and paired, pad is at %s\nset \"port\": \"auto,tcp:morphpad.local:7791\" in morphpad.json\n", m.IP)
 }
 
 func promptHidden(prompt string) string {

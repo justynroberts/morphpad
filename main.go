@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -28,6 +29,10 @@ type state struct {
 	pinned    *Resolved
 	menu      bool
 	id        int
+
+	away     bool // Mac locked or display asleep: pad blank, presses ignored
+	trigLast map[int]time.Time
+	trigOn   map[int]bool // value triggers currently matching, so they fire on the edge
 
 	learn *learnSession // non-nil while the pad is in learn mode
 	ask   *askSession   // non-nil while a macro is waiting for a pick on the pad
@@ -142,7 +147,8 @@ func main() {
 		live: newLiveEngine(cfg.dir), icons: newIconStore(cfg.Icons), iconSize: 48, sent: map[string]bool{}}
 	runner := NewRunner(*dry)
 	runner.dir = cfg.dir
-	link := &Link{port: cfg.Port}
+	link := &Link{port: cfg.Port, Token: func() string { return tokenGet(cfg.dir) }}
+	s.trigLast, s.trigOn = map[int]time.Time{}, map[int]bool{}
 
 	var pushMu sync.Mutex // keeps one push's icons and layout together on the wire
 	pushLocked := func() {
@@ -198,7 +204,41 @@ func main() {
 			link.Send(b)
 		}
 	}
-	s.live.onChange = pushLive
+	// fire runs a trigger's macro. Triggers have no tile, so no progress UI.
+	fire := func(i int, t Trigger, why string, value ...string) {
+		log.Printf("trigger: %s", why)
+		vars := map[string]string{}
+		if len(value) > 0 {
+			vars["value"] = value[0]
+		}
+		runner.RunWith(t.Do, macroUI{}, fmt.Sprintf("trigger#%d", i), vars)
+	}
+	s.live.onChange = func(id string) {
+		pushLive(id)
+		name, ok := strings.CutPrefix(id, "push:")
+		if !ok {
+			return
+		}
+		v := s.live.snapshot()[id]
+		s.mu.Lock()
+		trigs := s.cfg.Triggers
+		var due []int
+		for i, t := range trigs {
+			if t.On != "value" || t.Name != name {
+				continue
+			}
+			re, _ := ciRegex(t.Matches)
+			now := re == nil || re.MatchString(v)
+			if now && !s.trigOn[i] {
+				due = append(due, i)
+			}
+			s.trigOn[i] = now
+		}
+		s.mu.Unlock()
+		for _, i := range due {
+			fire(i, trigs[i], fmt.Sprintf("%s is %q", name, v), v)
+		}
+	}
 	// sendKey redraws one tile with whatever it's given, if that layout is still up.
 	sendKey := func(id, i int, k *Key) {
 		pushMu.Lock()
@@ -245,7 +285,7 @@ func main() {
 		defer s.mu.Unlock()
 		return s.cfg.AI
 	}
-	runner.Ask = func(title string, choices []string) (string, bool) {
+	runner.Ask = func(ctx context.Context, title string, choices []string) (string, bool) {
 		sess := &askSession{title: title, choices: choices, reply: make(chan askReply, 1)}
 		s.mu.Lock()
 		s.ask = sess
@@ -255,6 +295,7 @@ func main() {
 		var rep askReply
 		select {
 		case rep = <-sess.reply:
+		case <-ctx.Done():
 		case <-time.After(60 * time.Second):
 			log.Printf("ask: %q timed out", title)
 		}
@@ -286,13 +327,20 @@ func main() {
 	}
 
 	lp := &padLearn{s: s, push: push, sendKey: sendKey}
-	link.OnConnect = func() { forget(0); push() }
+	sendBlank := func() {
+		s.mu.Lock()
+		away := s.away
+		s.mu.Unlock()
+		link.Send([]byte(fmt.Sprintf(`{"t":"blank","on":%v}`, away)))
+	}
+	link.OnConnect = func() { forget(0); push(); sendBlank() }
 	link.OnMsg = func(m padMsg) {
 		switch m.T {
 		case "hello":
 			log.Printf("pad: %dx%d fw %s", m.W, m.H, m.FW)
 			forget(m.Ic) // a hello means the pad (re)booted with an empty icon cache
 			push()
+			sendBlank()
 		case "wifi":
 			log.Printf("pad: wifi %s %s", m.State, m.IP)
 		case "menu":
@@ -307,6 +355,10 @@ func main() {
 			push()
 		case "press":
 			s.mu.Lock()
+			if s.away { // a locked Mac doesn't take orders from the pad
+				s.mu.Unlock()
+				return
+			}
 			// A press that raced a layout change belongs to the old layout: drop it.
 			if m.ID != s.id || m.I < 0 {
 				s.mu.Unlock()
@@ -392,8 +444,14 @@ func main() {
 				rk := renderKey(k, s.live)
 				sendKey(id, i, &rk)
 			}
-			log.Printf("%s: %s > %s", how, r.Name, k.Label)
 			sig := r.Sig
+			tag := fmt.Sprintf("%s#%d", sig, i)
+			// Tapping a tile whose macro is still running cancels it.
+			if runner.CancelIfRunning(tag, time.Second) {
+				log.Printf("cancel: %s > %s", r.Name, k.Label)
+				return
+			}
+			log.Printf("%s: %s > %s", how, r.Name, k.Label)
 			runner.Run(steps, macroUI{
 				progress: func(text string) {
 					rk := renderKey(k, s.live)
@@ -417,7 +475,7 @@ func main() {
 					time.Sleep(150 * time.Millisecond)
 					s.live.kick()
 				},
-			})
+			}, tag)
 		}
 	}
 	go link.Run()
@@ -436,6 +494,62 @@ func main() {
 			}
 		}
 	}()
+	// Lock and sleep: blank the pad, and run "unlock" triggers on the way back.
+	go func() {
+		for range time.Tick(2 * time.Second) {
+			now := screenAway()
+			s.mu.Lock()
+			was := s.away
+			s.away = now
+			trigs := s.cfg.Triggers
+			s.mu.Unlock()
+			if now == was {
+				continue
+			}
+			log.Printf("mac: %s", map[bool]string{true: "locked or asleep, pad blanked", false: "back, pad on"}[now])
+			sendBlank()
+			if !now {
+				push()
+				for i, t := range trigs {
+					if t.On == "unlock" {
+						fire(i, t, "unlocked")
+					}
+				}
+			}
+		}
+	}()
+	// Timed triggers, and the ones that run once at start.
+	go func() {
+		s.mu.Lock()
+		trigs := s.cfg.Triggers
+		s.mu.Unlock()
+		for i, t := range trigs {
+			if t.On == "start" {
+				fire(i, t, "daemon started")
+			}
+		}
+		for range time.Tick(time.Second) {
+			s.mu.Lock()
+			var due []int
+			trigs := s.cfg.Triggers
+			for i, t := range trigs {
+				if t.On != "every" || s.away {
+					continue
+				}
+				last, seen := s.trigLast[i]
+				if !seen {
+					s.trigLast[i] = time.Now() // first run comes one interval in, not at once
+				} else if time.Since(last) >= time.Duration(t.Every*float64(time.Second)) {
+					s.trigLast[i] = time.Now()
+					due = append(due, i)
+				}
+			}
+			s.mu.Unlock()
+			for _, i := range due {
+				fire(i, trigs[i], fmt.Sprintf("every %gs", trigs[i].Every))
+			}
+		}
+	}()
 	go serveAPI(s, runner, func() string {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -445,6 +559,7 @@ func main() {
 		s.mu.Lock()
 		c.Port = s.cfg.Port // the link is already up; a port change needs a restart
 		s.cfg, s.all = c, c.All()
+		s.trigLast, s.trigOn = map[int]time.Time{}, map[int]bool{}
 		s.focus = c.Resolve(s.lastFocus.Bundle, s.lastFocus.Title, s.lastFocus.URL)
 		if s.pinned != nil {
 			name := s.pinned.Name
@@ -489,6 +604,16 @@ func main() {
 		if visible {
 			log.Printf("layout: %s", r.Name)
 			push()
+		}
+		if changed {
+			s.mu.Lock()
+			trigs := s.cfg.Triggers
+			s.mu.Unlock()
+			for i, t := range trigs {
+				if t.On == "layout" && strings.EqualFold(t.Name, r.Name) {
+					fire(i, t, "focus moved to "+r.Name)
+				}
+			}
 		}
 	}
 }

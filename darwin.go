@@ -76,6 +76,18 @@ static int mp_front(char **bundle, char **title) {
 	}
 }
 
+// Locked, or the display is asleep. Either way nobody is looking at the Mac.
+static int mp_away(void) {
+	int away = CGDisplayIsAsleep(CGMainDisplayID()) ? 1 : 0;
+	CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+	if (d) {
+		CFTypeRef v = CFDictionaryGetValue(d, CFSTR("CGSSessionScreenIsLocked"));
+		if (v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)v)) away = 1;
+		CFRelease(d);
+	}
+	return away;
+}
+
 static void mp_post(CGEventRef d, CGEventRef u, CGEventSourceRef src) {
 	CGEventPost(kCGHIDEventTap, d);
 	CGEventPost(kCGHIDEventTap, u);
@@ -133,6 +145,8 @@ func watchFocus(poll time.Duration, out chan<- Focus) {
 		time.Sleep(poll)
 	}
 }
+
+func screenAway() bool { return C.mp_away() == 1 }
 
 func postKey(code uint16, flags uint64) {
 	C.mp_key(C.ushort(code), C.ulonglong(flags))

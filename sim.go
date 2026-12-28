@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // runSim is a stand-in for the hardware: it speaks the pad protocol over TCP
@@ -20,6 +21,7 @@ import (
 func runSim(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:7791", "listen address")
+	token := fs.String("token", "", "act as a paired pad holding this token")
 	fs.Parse(args)
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -62,7 +64,9 @@ func runSim(args []string) {
 		mu.Lock()
 		conn = c
 		mu.Unlock()
-		fmt.Fprintln(c, `{"t":"hello","w":320,"h":240,"fw":"sim","ic":40}`)
+		nonce := fmt.Sprintf("%016x", time.Now().UnixNano())
+		authed := *token == ""
+		fmt.Fprintf(c, "{\"t\":\"hello\",\"w\":320,\"h\":240,\"fw\":\"sim\",\"ic\":40,\"auth\":%v,\"n\":\"%s\"}\n", *token != "", nonce)
 		nIcons := 0
 		sc := bufio.NewScanner(c)
 		sc.Buffer(make([]byte, 4096), 64*1024)
@@ -71,7 +75,27 @@ func runSim(args []string) {
 			if json.Unmarshal(sc.Bytes(), &l) != nil {
 				continue
 			}
+			if !authed {
+				var a struct{ T, Mac, N string }
+				json.Unmarshal(sc.Bytes(), &a)
+				if a.T != "auth" {
+					continue // a real pad ignores everything until the host proves itself
+				}
+				if a.Mac != hmacHex(*token, nonce) {
+					fmt.Println("(host failed to authenticate, hanging up)")
+					c.Close()
+					break
+				}
+				authed = true
+				fmt.Println("(host authenticated)")
+				fmt.Fprintf(c, "{\"t\":\"authok\",\"mac\":\"%s\"}\n", hmacHex(*token, a.N))
+				continue
+			}
 			switch l.T {
+			case "blank":
+				var b struct{ On bool }
+				json.Unmarshal(sc.Bytes(), &b)
+				fmt.Printf("  (screen %s)\n", map[bool]string{true: "off: Mac locked or asleep", false: "back on"}[b.On])
 			case "ping":
 				fmt.Fprintln(c, `{"t":"pong"}`)
 			case "key":

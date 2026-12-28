@@ -74,6 +74,22 @@ type AIConfig struct {
 	Providers map[string]*AIProvider `json:"providers,omitempty"`
 }
 
+// Trigger runs a macro without a tap.
+//
+//	{ "on": "every",  "every": 1800, "do": [...] }                  every N seconds
+//	{ "on": "layout", "name": "Ableton", "do": [...] }              when focus brings that layout up
+//	{ "on": "value",  "name": "build-status", "matches": "fail", "do": [...] }
+//	                                                                when a pushed value starts matching
+//	{ "on": "unlock", "do": [...] }                                 when the Mac is unlocked or wakes
+//	{ "on": "start",  "do": [...] }                                 when the daemon starts
+type Trigger struct {
+	On      string  `json:"on"`
+	Every   float64 `json:"every,omitempty"`
+	Name    string  `json:"name,omitempty"`
+	Matches string  `json:"matches,omitempty"`
+	Do      Steps   `json:"do"`
+}
+
 // eachStep visits every step, including the ones nested in if and repeat.
 func eachStep(steps Steps, fn func(Step)) {
 	for _, s := range steps {
@@ -194,11 +210,14 @@ type Config struct {
 		Icon string `json:"icon,omitempty"`
 		Keys []*Key `json:"keys"`
 	} `json:"default"`
-	AI      AIConfig      `json:"ai"`
-	Layouts []NamedLayout `json:"layouts"`
-	Apps    []App         `json:"apps"`
-	dir     string
-	usesURL bool
+	Swipe      bool          `json:"swipe"`      // swipe to change page; keys then fire on release
+	Brightness int           `json:"brightness"` // backlight, 10 to 255
+	Triggers   []Trigger     `json:"triggers"`
+	AI         AIConfig      `json:"ai"`
+	Layouts    []NamedLayout `json:"layouts"`
+	Apps       []App         `json:"apps"`
+	dir        string
+	usesURL    bool
 }
 
 const maxKeys = 32 // per layout, across all its pages
@@ -394,6 +413,39 @@ func (c *Config) finish() error {
 	}
 	if c.Default.Name == "" {
 		c.Default.Name = "Desktop"
+	}
+	if c.Brightness == 0 {
+		c.Brightness = 200
+	}
+	if c.Brightness < 10 || c.Brightness > 255 {
+		return fmt.Errorf("config: brightness goes from 10 to 255")
+	}
+	for i, t := range c.Triggers {
+		where := fmt.Sprintf("config: triggers[%d]", i)
+		switch t.On {
+		case "every":
+			if t.Every < 5 {
+				return fmt.Errorf("%s: every needs at least 5 seconds", where)
+			}
+		case "layout", "value":
+			if t.Name == "" {
+				return fmt.Errorf("%s: on %q needs a name", where, t.On)
+			}
+		case "unlock", "start":
+		default:
+			return fmt.Errorf("%s: on must be every, layout, value, unlock or start", where)
+		}
+		if _, err := ciRegex(t.Matches); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		if len(t.Do) == 0 {
+			return fmt.Errorf("%s: nothing to do", where)
+		}
+		for _, st := range t.Do {
+			if err := st.validate(); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+		}
 	}
 	if c.AI.Providers == nil {
 		c.AI.Providers = map[string]*AIProvider{}

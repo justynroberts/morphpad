@@ -18,6 +18,12 @@ func watchFocus(_ time.Duration, out chan<- Focus) {
 	log.Printf("not macOS: reading focus lines (bundle<TAB>title<TAB>url) from stdin")
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
+		if sc.Text() == "!lock" || sc.Text() == "!unlock" {
+			fakeMu.Lock()
+			fakeAway = sc.Text() == "!lock"
+			fakeMu.Unlock()
+			continue
+		}
 		if k, ok := strings.CutPrefix(sc.Text(), "!key "); ok {
 			fakeMu.Lock()
 			fakeKeys = append(fakeKeys, k)
@@ -71,6 +77,14 @@ func clipSet(s string) {
 	fakeMu.Lock()
 	fakeClip = s
 	fakeMu.Unlock()
+}
+
+var fakeAway bool
+
+func screenAway() bool {
+	fakeMu.Lock()
+	defer fakeMu.Unlock()
+	return fakeAway
 }
 
 func selectedText() string { return os.Getenv("MORPHPAD_FAKE_SELECTION") }

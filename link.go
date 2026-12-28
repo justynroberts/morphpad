@@ -2,6 +2,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +31,8 @@ import (
 //	pad  -> host {"t":"press","i":3,"id":7}     (i counts across pages; "hold":true for a long press)
 //	pad  -> host {"t":"menu","id":7}            (menu button)
 //	pad  -> host {"t":"pong"}
+//	host -> pad  {"t":"blank","on":true}        (Mac locked or asleep: screen off, touches ignored)
+//	over TCP, when paired:  hello carries "auth":true,"n":<nonce>;  host -> {"t":"auth","mac":..,"n":..};  pad -> {"t":"authok","mac":..}
 //	host -> pad  {"t":"wifi","ssid":"..","pass":".."}   (USB only, stored on the pad)
 //	pad  -> host {"t":"wifi","state":"up","ip":"192.168.1.40"}
 type padMsg struct {
@@ -40,6 +46,9 @@ type padMsg struct {
 	IP    string `json:"ip"`
 	Ic    int    `json:"ic"`   // icon size in pixels the pad wants
 	Hold  bool   `json:"hold"` // the press was a long press
+	Auth  bool   `json:"auth"` // hello: the pad has a pairing token and expects proof
+	N     string `json:"n"`    // hello: the pad's nonce
+	Mac   string `json:"mac"`  // authok: the pad's proof
 }
 
 type wireKey struct {
@@ -60,6 +69,8 @@ type wireLayout struct {
 	Theme string     `json:"theme"`
 	Keys  []*wireKey `json:"keys"`
 	Dim   int        `json:"dim,omitempty"`  // seconds idle before the backlight dims
+	Br    int        `json:"br,omitempty"`   // backlight level
+	Sw    bool       `json:"sw,omitempty"`   // swipe paging on
 	Pin   bool       `json:"pin,omitempty"`  // a layout is pinned, focus changes are ignored
 	Menu  bool       `json:"menu,omitempty"` // this is the layout picker
 }
@@ -90,7 +101,7 @@ func toWire(k *Key, haveIcon map[string]bool) *wireKey {
 // encodeLayout sends every key of the layout. cols x rows is the size of one
 // page; the pad pages through the rest itself with its back/forward buttons.
 func encodeLayout(c *Config, r Resolved, id int, pin, menu bool, haveIcon map[string]bool) []byte {
-	w := wireLayout{T: "layout", ID: id, Name: padTextN(r.Name, 40), Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Dim: c.Dim, Pin: pin, Menu: menu}
+	w := wireLayout{T: "layout", ID: id, Name: padTextN(r.Name, 40), Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Dim: c.Dim, Br: c.Brightness, Sw: c.Swipe, Pin: pin, Menu: menu}
 	for _, k := range r.Keys {
 		if k == nil || k.Label == "" {
 			w.Keys = append(w.Keys, nil)
@@ -107,13 +118,73 @@ func encodeKey(k *Key, id, i int, haveIcon map[string]bool) []byte {
 	return b
 }
 
+func hmacHex(key, msg string) string {
+	h := hmac.New(sha256.New, []byte(key))
+	h.Write([]byte(msg))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// handshake authenticates a pad reached over the network. Each side proves it
+// holds the pairing token by signing the other's nonce, so the token itself
+// never crosses the wire. It reports whether m should be passed on. USB links
+// skip all this: the cable is the proof.
+//
+// This stops other devices on the network from driving the pad or posing as
+// it. It is not encryption: tile labels still travel in the clear.
+func (l *Link) handshake(c io.ReadWriteCloser, m *padMsg) bool {
+	token := ""
+	if l.Token != nil {
+		token = l.Token()
+	}
+	switch {
+	case m.T == "hello":
+		l.authed = false
+		if token == "" && !m.Auth {
+			l.authed = true // nobody has set up pairing; behave as before
+			return true
+		}
+		if token == "" {
+			log.Printf("pad: it expects a pairing token and this Mac has none. Run `morphpad wifi -ssid ...` over USB to pair again.")
+			c.Close()
+			return false
+		}
+		if !m.Auth {
+			log.Printf("pad: something answered without a pairing token, refusing it. If that's your pad, pair it again over USB.")
+			c.Close()
+			return false
+		}
+		b := make([]byte, 16)
+		rand.Read(b)
+		l.nonce = hex.EncodeToString(b)
+		held := *m
+		l.pending = &held
+		l.Send([]byte(fmt.Sprintf(`{"t":"auth","mac":"%s","n":"%s"}`, hmacHex(token, m.N), l.nonce)))
+		return false
+	case m.T == "authok":
+		if l.pending == nil || !hmac.Equal([]byte(m.Mac), []byte(hmacHex(token, l.nonce))) {
+			log.Printf("pad: failed to prove it holds the pairing token, refusing it")
+			c.Close()
+			return false
+		}
+		l.authed = true
+		*m, l.pending = *l.pending, nil
+		return true // deliver the hello we held back
+	}
+	return l.authed
+}
+
 // Link keeps a connection to the pad alive and reconnects when it drops.
 type Link struct {
-	port      string
-	mu        sync.Mutex
-	conn      io.ReadWriteCloser
-	isTCP     bool
-	lastRx    atomic.Int64
+	port   string
+	mu     sync.Mutex
+	conn   io.ReadWriteCloser
+	isTCP  bool
+	lastRx atomic.Int64
+	Token  func() string // pairing token, "" if none
+
+	authed    bool
+	nonce     string
+	pending   *padMsg // the pad's hello, held back until it has proved itself
 	OnConnect func()
 	OnMsg     func(padMsg)
 }
@@ -198,6 +269,7 @@ func (l *Link) Run() {
 		l.mu.Lock()
 		l.conn = c
 		l.isTCP = strings.HasPrefix(name, "tcp:")
+		l.authed, l.pending = false, nil
 		l.mu.Unlock()
 		if l.OnConnect != nil {
 			l.OnConnect()
@@ -215,6 +287,9 @@ func (l *Link) Run() {
 				continue
 			}
 			l.lastRx.Store(time.Now().UnixNano())
+			if l.isTCP && !l.handshake(c, &m) {
+				continue
+			}
 			if l.OnMsg != nil {
 				l.OnMsg(m)
 			}

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
 // macOS virtual key codes (ANSI positions).
@@ -167,6 +170,8 @@ type macroUI struct {
 type job struct {
 	steps Steps
 	ui    macroUI
+	tag   string            // which tile (or trigger) started it, for cancelling
+	vars  map[string]string // variables the macro starts with
 }
 
 // Runner executes macros one at a time so two quick taps never interleave.
@@ -176,10 +181,15 @@ type Runner struct {
 	dryRun bool
 	dir    string // working directory for shell steps, so scripts/ resolves
 
-	Goto  func(string)                                        // switch layout
-	Ask   func(title string, choices []string) (string, bool) // question on the pad
-	Focus func() Focus                                        // what's in front right now
-	Live  func(name string) string                            // a pushed or polled value
+	mu        sync.Mutex
+	curTag    string
+	curCancel context.CancelFunc
+	curStart  time.Time
+
+	Goto  func(string)                                                             // switch layout
+	Ask   func(ctx context.Context, title string, choices []string) (string, bool) // question on the pad
+	Focus func() Focus                                                             // what's in front right now
+	Live  func(name string) string                                                 // a pushed or polled value
 	AI    func() AIConfig
 }
 
@@ -193,9 +203,27 @@ func NewRunner(dry bool) *Runner {
 	return r
 }
 
-func (r *Runner) Run(s Steps, ui macroUI) {
+// CancelIfRunning stops the macro a tile started, if it has been going for at
+// least minAge. Tapping a busy tile again is how you cancel from the pad; the
+// age check keeps fast repeat-press keys (volume, undo) from cancelling
+// themselves instead of queueing.
+func (r *Runner) CancelIfRunning(tag string, minAge time.Duration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.curCancel == nil || r.curTag != tag || time.Since(r.curStart) < minAge {
+		return false
+	}
+	r.curCancel()
+	return true
+}
+
+func (r *Runner) Run(s Steps, ui macroUI, tag string) { r.RunWith(s, ui, tag, nil) }
+
+// RunWith starts a macro with some variables already set. Value triggers use
+// it to hand over the value that set them off as {{value}}.
+func (r *Runner) RunWith(s Steps, ui macroUI, tag string, vars map[string]string) {
 	select {
-	case r.q <- job{s, ui}:
+	case r.q <- job{s, ui, tag, vars}:
 	default:
 		log.Printf("action queue full, dropped a press")
 	}
