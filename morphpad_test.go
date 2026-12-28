@@ -2,6 +2,8 @@ package main
 
 import (
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,11 +35,7 @@ func TestJSONC(t *testing.T) {
 }
 
 func TestShippedConfig(t *testing.T) {
-	raw, err := os.ReadFile("morphpad.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := ParseConfig(raw)
+	c, err := LoadConfig("morphpad.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +48,7 @@ func TestShippedConfig(t *testing.T) {
 		{"com.apple.Safari", "whatever", "Desktop"},
 	}
 	for _, tc := range cases {
-		if got := c.Resolve(tc.bundle, tc.title).Name; got != tc.want {
+		if got := c.Resolve(tc.bundle, tc.title, "").Name; got != tc.want {
 			t.Errorf("%s %q: got %q want %q", tc.bundle, tc.title, got, tc.want)
 		}
 	}
@@ -69,13 +67,12 @@ func TestBadConfig(t *testing.T) {
 }
 
 func TestAll(t *testing.T) {
-	raw, _ := os.ReadFile("morphpad.json")
-	c, err := ParseConfig(raw)
+	c, err := LoadConfig("morphpad.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	all := c.All()
-	if len(all) != 5 || all[1].Name != "System" || all[4].Name != "Terminal / ssh" {
+	if len(all) != 6 || all[1].Name != "System" || all[2].Name != "Ableton" || all[5].Name != "Terminal / ssh" {
 		t.Fatalf("unexpected menu: %+v", all)
 	}
 	if c.Cols*c.Rows != 4 {
@@ -84,8 +81,7 @@ func TestAll(t *testing.T) {
 }
 
 func TestIcons(t *testing.T) {
-	raw, _ := os.ReadFile("morphpad.json")
-	c, err := ParseConfig(raw)
+	c, err := LoadConfig("morphpad.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,5 +160,89 @@ func TestGotoValidation(t *testing.T) {
 	ok := `{"default":{"keys":[{"label":"x","do":{"goto":"sys"}}]},"layouts":[{"name":"Sys","keys":[{"label":"b","do":{"goto":"auto"}}]}]}`
 	if _, err := ParseConfig([]byte(ok)); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestLearn(t *testing.T) {
+	// cmd+shift+k, then a plain letter (ignored), then F9 on its own.
+	if c, ok := comboFromEvent(40, flagCmd|flagShift|1<<8); !ok || c != "cmd+shift+k" {
+		t.Errorf("combo: %q %v", c, ok)
+	}
+	if _, ok := comboFromEvent(40, 0); ok {
+		t.Error("plain typing should be ignored")
+	}
+	if c, ok := comboFromEvent(101, 0); !ok || c != "f9" {
+		t.Errorf("f9: %q %v", c, ok)
+	}
+	blob := "Apple\tQ\t-1\t0\nFile > New Tab\tT\t-1\t0\nFile > Close Window\tW\t-1\t1\n" +
+		"View > Enter Full Screen\tF\t-1\t4\nEdit > Delete Line\t\t51\t0\nFile > Dup\tT\t-1\t0\nMyApp > Services > X\tX\t-1\t0\n"
+	items := parseMenus(blob)
+	want := []string{"New Tab=cmd+t", "Close Window=cmd+shift+w", "Enter Full Screen=ctrl+cmd+f", "Delete Line=cmd+backspace"}
+	if len(items) != len(want) {
+		t.Fatalf("menus: %+v", items)
+	}
+	for i, w := range want {
+		if got := items[i].Title + "=" + items[i].Combo; got != w {
+			t.Errorf("menu %d: got %s want %s", i, got, w)
+		}
+	}
+	k := keyFor("Delete Line…", "cmd+backspace")
+	if k.Label != "delete line" || k.Icon != "trash" || !k.Confirm || k.Tone != "warn" {
+		t.Errorf("keyFor: %+v", k)
+	}
+
+	// Learned keys land in a layout file the loader accepts, and re-learning doesn't duplicate.
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "c.json"), []byte(`{}`), 0o644)
+	file := filepath.Join(dir, "layouts", "my-app.json")
+	keys := []*Key{keyFor("New Tab", "cmd+t"), keyFor("Save", "cmd+s")}
+	if n, err := mergeLayoutFile(file, "com.me.app", "My App", keys); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	if n, _ := mergeLayoutFile(file, "com.me.app", "My App", append(keys, keyFor("Find", "cmd+f"))); n != 1 {
+		t.Errorf("second merge added %d, want 1", n)
+	}
+	c, err := LoadConfig(filepath.Join(dir, "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.Resolve("com.me.app", "", "")
+	if r.Name != "My App" || len(r.Keys) != 3 || r.Keys[1].Do[0].Keys != "cmd+s" {
+		t.Errorf("learned layout: %+v", r)
+	}
+	raw, _ := os.ReadFile(file)
+	if !strings.Contains(string(raw), `"do": {`) {
+		t.Error("single steps should be written as objects")
+	}
+}
+
+func TestWebAppAndScaffold(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "layouts"), 0o755)
+	os.WriteFile(filepath.Join(dir, "c.json"), []byte(`{}`), 0o644)
+	// A web app file: url at the top level, matched in any browser.
+	os.WriteFile(filepath.Join(dir, "layouts", "pane.json"), []byte(`{ "url": "localhost:5173", "name": "Pane",
+	  "keys": [ {"label":"reload","do":{"keys":"cmd+r"},"hold":{"keys":"cmd+shift+r"}} ] }`), 0o644)
+	// A scaffold as written by `morphpad new`, comments and all.
+	os.WriteFile(filepath.Join(dir, "layouts", "tool.json"),
+		[]byte(strings.NewReplacer("%[1]s", "Tool", "%[2]s", "  \"bundle\": \"com.me.tool\",\n", "%[3]q", `"Tool"`, "%[4]s", "tool").Replace(scaffold)), 0o644)
+	c, err := LoadConfig(filepath.Join(dir, "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.usesURL {
+		t.Error("usesURL should be set")
+	}
+	if got := c.Resolve("com.google.Chrome", "x", "http://localhost:5173/servers").Name; got != "Pane" {
+		t.Errorf("web app: %q", got)
+	}
+	if got := c.Resolve("com.google.Chrome", "x", "https://example.com").Name; got != "Desktop" {
+		t.Errorf("other tab: %q", got)
+	}
+	if got := c.Resolve("com.me.tool", "", ""); got.Name != "Tool" || len(got.Keys) != 4 || !got.Keys[3].Confirm {
+		t.Errorf("scaffold: %+v", got)
+	}
+	if w := toWire(c.Resolve("com.apple.Safari", "", "localhost:5173").Keys[0], nil); !w.H {
+		t.Error("hold flag should reach the pad")
 	}
 }

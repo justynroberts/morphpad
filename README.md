@@ -32,6 +32,75 @@ watch the layout change. The sim shows every page at once. Type a key number and
 Return to press it, or `m` for the menu button.
 Add `-dry-run` to the daemon to log actions instead of firing them.
 
+## Customising
+
+Each app gets its own small file in `layouts/`. The main `morphpad.json` only
+holds settings and the default layout. Save any of them and the pad updates.
+
+### Learn mode
+
+    ./morphpad learn
+
+Switch to your app and use the shortcuts you want on the pad. Come back to the
+terminal, press Return, and it lists what it saw. Each shortcut is looked up in
+the app's own menu bar, so `cmd+shift+k` arrives already named "Clear Scrollback"
+with an icon guessed from the name. Accept, rename or skip each one, and they're
+written to `layouts/<app>.json`. Run it again any time to add more; shortcuts
+already in the file are skipped.
+
+    ./morphpad learn -menus
+
+Skips the watching and takes every shortcut in the front app's menus. Good for
+a first pass on an app you wrote yourself: trim the file down afterwards.
+
+Things that bite:
+
+- Watching the keyboard needs Input Monitoring permission for your terminal, on
+  top of Accessibility. `-menus` only needs Accessibility.
+- It records key combinations (anything with cmd, ctrl or alt, and function
+  keys), never plain typing, and nothing leaves the machine.
+- When learn mode adds to an existing layout file it rewrites it, and comments
+  in that file are lost.
+- Electron and web apps often have thin menus, so more shortcuts come back as
+  "not in the menus". They still work, you just name them yourself.
+
+### By hand
+
+| Command | What it does |
+|---|---|
+| `morphpad new "My App"` | scaffold a layout for whatever app is in front after 4 seconds |
+| `morphpad new -bundle com.me.app "My App"` | same, by bundle id |
+| `morphpad new -url localhost:5173 "My Web App"` | a layout for a web app, in any browser |
+| `morphpad watch` | print bundle id, window title and tab URL as you move around |
+| `morphpad icons git` | search icon names |
+| `morphpad check` | validate everything and list layouts, pages and live keys |
+| `morphpad set NAME VALUE` | push a value to a tile from a script |
+| `morphpad install` / `uninstall` | start the daemon at login (launchd) |
+
+A layout file is an app (`bundle`, or `bundles` for several sharing one layout),
+a web app or single window (`url` or `title` at the top level), or a folder
+(none of those). Contexts match on `title`, `url`, or both.
+
+Per key, on top of `do`:
+
+- `"hold": { ... }` runs on a long press. The tile gets a corner notch.
+- `"confirm": true` turns the tile into "sure?" and waits three seconds for a
+  second tap. Use it on anything destructive.
+
+### Tiles your own apps drive
+
+A key with `"live": { "push": "build-status" }` shows whatever was last pushed
+under that name, with the same one-line, two-line and `states` rules as any
+live key:
+
+    morphpad set build-status failing "3 tests"
+    curl -d passing http://127.0.0.1:7792/set/build-status
+
+So a test runner, a deploy script or an app you're building can light up its
+own tile. The API listens on localhost only. It can set display values, switch
+layout (`POST /goto/<name>`) and report state (`GET /state`); it can't run
+macros. Set `"api": "off"` to disable it.
+
 ## Permissions
 
 The daemon needs Accessibility (System Settings > Privacy & Security >
@@ -89,7 +158,8 @@ Things that bite:
 | `cols`, `rows` | keys per page, 2x2 by default. Up to 32 keys per layout, paged |
 | `icons_dir` | folder of icon PNGs, `icons` next to the config by default |
 | `dim_after` | seconds idle before the pad dims, 0 for never |
-| `layouts` | folders: named layouts reached with `goto` or the menu |
+| `layouts_dir` | one file per app or folder, `layouts` next to the config by default |
+| `api` | address of the local API, `127.0.0.1:7792` by default, `off` to disable |
 | `default` | layout for any app without its own |
 | `apps[].bundle` | bundle id, e.g. `com.apple.Terminal` (`osascript -e 'id of app "Terminal"'`) |
 | `apps[].contexts[].title` | regex on the window title, first match wins, case insensitive |
@@ -120,6 +190,7 @@ flips to black or white to suit). Then `do`, which is one step or a list:
 | Field | Meaning |
 |---|---|
 | `shell` | command to poll, run with `/bin/sh` from the config's folder |
+| `push` | no polling: the value is set through the local API |
 | `builtin` | `clock`, no process spawned |
 | `every` | seconds between polls, default 5, minimum 0.5 |
 | `into` | where one line of output goes: `sub` (default) or `label` |
@@ -142,7 +213,7 @@ Things that bite:
 
 ### Folders and other steps
 
-`layouts` holds layouts that aren't tied to an app. A key with
+A layout file with no `bundle`, `url` or `title` is a folder. A key with
 `"do": { "goto": "System" }` opens one, and `{ "goto": "auto" }` goes back to
 following focus. They also show up in the menu.
 
@@ -154,7 +225,7 @@ touch; the next touch only wakes it.
 
 ### Icons
 
-`icons/` holds 115 icons from the Phosphor fill set (MIT, licence in the folder)
+`icons/` holds 173 icons from the Phosphor fill set (MIT, licence in the folder)
 as 128px PNGs. To add one, drop any PNG with a transparent background in there
 and use its file name without `.png`. The daemon scales each icon to the size
 the pad asks for and sends it as a 1-bit mask, which the pad tints to match the
@@ -168,11 +239,13 @@ Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.4. The daemon, config, protocol, TCP transport, icons, live keys, folders,
-hot reload and simulator are tested on
+v0.5. The daemon, config, protocol, TCP transport, icons, live keys, folders,
+hot reload, push API, hold, confirm, the layout tooling and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
 `serial_darwin.go`), the firmware and the macOS commands behind the shipped live
-keys (`osascript`, `pmset`, `scripts/*.sh`) have not been run yet.
+keys (`osascript`, `pmset`, `scripts/*.sh`) have not been run yet. Learn mode's
+logic (naming, menu parsing, file merging) is tested; its macOS half, the
+keyboard watcher and menu bar reader in `learn_darwin.go`, has not been compiled.
 
-Next: launchd plist, more app layouts, swipe gestures, long-press actions,
-BLE transport, a config editor.
+Next: a visual layout editor, live Ableton state (tempo, transport, track),
+swipe gestures, BLE transport.

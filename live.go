@@ -29,6 +29,9 @@ func liveID(l *Live) string {
 	if l.Builtin != "" {
 		return "bi:" + l.Builtin
 	}
+	if l.Push != "" {
+		return "push:" + l.Push
+	}
 	return "sh:" + l.Shell
 }
 
@@ -36,6 +39,29 @@ func (e *liveEngine) value(l *Live) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.vals[liveID(l)]
+}
+
+// set stores a value pushed from outside (the local API).
+func (e *liveEngine) set(name, v string) {
+	id := "push:" + name
+	e.mu.Lock()
+	old, seen := e.vals[id]
+	e.vals[id] = v
+	e.mu.Unlock()
+	if (!seen || old != v) && e.onChange != nil {
+		e.onChange(id)
+	}
+}
+
+// snapshot copies the current values, for the API's /state.
+func (e *liveEngine) snapshot() map[string]string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]string, len(e.vals))
+	for k, v := range e.vals {
+		out[k] = v
+	}
+	return out
 }
 
 // kick makes everything on screen refresh on the next tick. Called after a
@@ -51,8 +77,8 @@ func (e *liveEngine) kick() {
 func (e *liveEngine) tick(keys []*Key) {
 	now := time.Now()
 	for _, k := range keys {
-		if k == nil || k.Live == nil {
-			continue
+		if k == nil || k.Live == nil || k.Live.Push != "" {
+			continue // pushed values arrive on their own, nothing to poll
 		}
 		l, id := k.Live, liveID(k.Live)
 		e.mu.Lock()

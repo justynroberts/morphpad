@@ -24,7 +24,7 @@ import (
 //	host -> pad  {"t":"iconclear"}
 //	host -> pad  {"t":"ping"}
 //	pad  -> host {"t":"hello","w":320,"h":240,"fw":"0.1.0"}
-//	pad  -> host {"t":"press","i":3,"id":7}     (i counts across pages)
+//	pad  -> host {"t":"press","i":3,"id":7}     (i counts across pages; "hold":true for a long press)
 //	pad  -> host {"t":"menu","id":7}            (menu button)
 //	pad  -> host {"t":"pong"}
 //	host -> pad  {"t":"wifi","ssid":"..","pass":".."}   (USB only, stored on the pad)
@@ -38,7 +38,8 @@ type padMsg struct {
 	FW    string `json:"fw"`
 	State string `json:"state"`
 	IP    string `json:"ip"`
-	Ic    int    `json:"ic"` // icon size in pixels the pad wants
+	Ic    int    `json:"ic"`   // icon size in pixels the pad wants
+	Hold  bool   `json:"hold"` // the press was a long press
 }
 
 type wireKey struct {
@@ -47,6 +48,7 @@ type wireKey struct {
 	C  int    `json:"c,omitempty"`
 	Ic string `json:"ic,omitempty"` // icon name, sent beforehand in an icon message
 	Bg *int   `json:"bg,omitempty"` // 0xRRGGBB tile fill
+	H  bool   `json:"h,omitempty"`  // has a hold action: the pad waits for release before sending a tap
 }
 
 type wireLayout struct {
@@ -73,7 +75,7 @@ type wireKeyUpdate struct {
 }
 
 func toWire(k *Key, haveIcon map[string]bool) *wireKey {
-	wk := &wireKey{L: padText(k.Label), S: padText(k.Sub), C: tones[k.Tone]}
+	wk := &wireKey{L: padText(k.Label), S: padText(k.Sub), C: tones[k.Tone], H: len(k.Hold) > 0}
 	if haveIcon[k.Icon] {
 		wk.Ic = k.Icon
 	}

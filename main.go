@@ -5,14 +5,16 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
 
-type Focus struct{ Bundle, Title string }
+type Focus struct{ Bundle, Title, URL string }
 
 // state decides what the pad shows: the menu if it's open, else a pinned
 // layout (picked from the menu or reached with a goto step), else whatever
@@ -26,6 +28,10 @@ type state struct {
 	pinned    *Resolved
 	menu      bool
 	id        int
+
+	armed   int // key waiting for its confirming second tap, -1 if none
+	armedID int
+	armedAt time.Time
 
 	live     *liveEngine
 	icons    *iconStore
@@ -104,13 +110,11 @@ func (s *state) iconMsgs(keys []*Key, full bool) (out [][]byte, have map[string]
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "sim" {
-		runSim(os.Args[2:])
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "wifi" {
-		runWifi(os.Args[2:])
-		return
+	if len(os.Args) > 1 {
+		if cmd, ok := subcommands[os.Args[1]]; ok {
+			cmd(os.Args[2:])
+			return
+		}
 	}
 	cfgPath := flag.String("config", "morphpad.json", "config file")
 	port := flag.String("port", "", "override port: auto, /dev/cu.xxx, tcp:host:port, or a comma separated fallback list")
@@ -127,7 +131,7 @@ func main() {
 		cfg.Port = *port
 	}
 
-	s := &state{cfg: cfg, all: cfg.All(), focus: cfg.Resolve("", ""), id: 1,
+	s := &state{cfg: cfg, all: cfg.All(), focus: cfg.Resolve("", "", ""), id: 1, armed: -1,
 		live: newLiveEngine(cfg.dir), icons: newIconStore(cfg.Icons), iconSize: 48, sent: map[string]bool{}}
 	runner := NewRunner(*dry)
 	runner.dir = cfg.dir
@@ -188,6 +192,22 @@ func main() {
 		}
 	}
 	s.live.onChange = pushLive
+	// sendKey redraws one tile with whatever it's given, if that layout is still up.
+	sendKey := func(id, i int, k *Key) {
+		pushMu.Lock()
+		defer pushMu.Unlock()
+		s.mu.Lock()
+		if s.id != id {
+			s.mu.Unlock()
+			return
+		}
+		out, have, _ := s.iconMsgs([]*Key{k}, false)
+		out = append(out, encodeKey(k, id, i, have))
+		s.mu.Unlock()
+		for _, b := range out {
+			link.Send(b)
+		}
+	}
 	forget := func(size int) {
 		s.mu.Lock()
 		s.sent = map[string]bool{}
@@ -257,10 +277,47 @@ func main() {
 			if m.I < len(r.Keys) {
 				k = r.Keys[m.I]
 			}
+			if k == nil {
+				s.mu.Unlock()
+				return
+			}
+			steps, how := k.Do, "press"
+			if m.Hold && len(k.Hold) > 0 {
+				steps, how = k.Hold, "hold"
+			}
+			id, i := s.id, m.I
+			if k.Confirm {
+				if !(s.armed == i && s.armedID == id && time.Since(s.armedAt) < 3*time.Second) {
+					// First tap: the tile asks, and forgets after three seconds.
+					s.armed, s.armedID, s.armedAt = i, id, time.Now()
+					s.mu.Unlock()
+					sure := *k
+					sure.Label, sure.Sub, sure.Tone, sure.Color = "sure?", "tap again", "warn", ""
+					sendKey(id, i, &sure)
+					time.AfterFunc(3*time.Second, func() {
+						s.mu.Lock()
+						still := s.armed == i && s.armedID == id
+						if still {
+							s.armed = -1
+						}
+						s.mu.Unlock()
+						if still {
+							rk := renderKey(k, s.live)
+							sendKey(id, i, &rk)
+						}
+					})
+					return
+				}
+				s.armed = -1
+			}
 			s.mu.Unlock()
-			if k != nil {
-				log.Printf("press: %s > %s", r.Name, k.Label)
-				runner.Run(k.Do, func() {
+			if k.Confirm {
+				rk := renderKey(k, s.live)
+				sendKey(id, i, &rk)
+			}
+			{
+				log.Printf("%s: %s > %s", how, r.Name, k.Label)
+				runner.Run(steps, func() {
 					// Give the OS a beat to settle, then refresh the live tiles.
 					time.Sleep(150 * time.Millisecond)
 					s.live.kick()
@@ -284,11 +341,16 @@ func main() {
 			}
 		}
 	}()
+	go serveAPI(s, runner, func() string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.cfg.API
+	}())
 	go watchConfig(*cfgPath, func(c *Config) {
 		s.mu.Lock()
 		c.Port = s.cfg.Port // the link is already up; a port change needs a restart
 		s.cfg, s.all = c, c.All()
-		s.focus = c.Resolve(s.lastFocus.Bundle, s.lastFocus.Title)
+		s.focus = c.Resolve(s.lastFocus.Bundle, s.lastFocus.Title, s.lastFocus.URL)
 		if s.pinned != nil {
 			name := s.pinned.Name
 			s.pinned = nil
@@ -309,7 +371,15 @@ func main() {
 	go watchFocus(time.Duration(cfg.PollMs)*time.Millisecond, focus)
 	for f := range focus {
 		s.mu.Lock()
-		r := s.cfg.Resolve(f.Bundle, f.Title)
+		wantURL := s.cfg.usesURL && f.URL == ""
+		s.mu.Unlock()
+		if wantURL {
+			// Only asked when a layout matches on URL, and only on a focus or title
+			// change, so this is one AppleScript call per tab switch or navigation.
+			f.URL = browserURL(f.Bundle)
+		}
+		s.mu.Lock()
+		r := s.cfg.Resolve(f.Bundle, f.Title, f.URL)
 		changed := r.Sig != s.focus.Sig
 		s.lastFocus, s.focus = f, r
 		// The pad only redraws if it's actually following focus right now.
@@ -319,7 +389,7 @@ func main() {
 		}
 		s.mu.Unlock()
 		if *verbose {
-			log.Printf("focus: %s %q -> %s", f.Bundle, f.Title, r.Name)
+			log.Printf("focus: %s %q %s -> %s", f.Bundle, f.Title, f.URL, r.Name)
 		}
 		if visible {
 			log.Printf("layout: %s", r.Name)
@@ -331,16 +401,33 @@ func main() {
 // watchConfig reloads the config when the file changes. A config that fails
 // to parse is reported and ignored, so a typo never takes the pad down.
 func watchConfig(path string, apply func(*Config)) {
-	var last time.Time
-	if st, err := os.Stat(path); err == nil {
-		last = st.ModTime()
+	// The stamp covers the main file and everything in the layouts folder, so
+	// adding, editing or deleting a layout file all count as a change.
+	stamp := func() string {
+		var b strings.Builder
+		add := func(p string) {
+			if st, err := os.Stat(p); err == nil {
+				fmt.Fprintf(&b, "%s:%d:%d;", p, st.ModTime().UnixNano(), st.Size())
+			}
+		}
+		add(path)
+		dir := filepath.Join(filepath.Dir(path), "layouts")
+		if c, err := LoadConfig(path); err == nil {
+			dir = c.LayoutsDir
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		for _, f := range files {
+			add(f)
+		}
+		return b.String()
 	}
+	last := stamp()
 	for range time.Tick(time.Second) {
-		st, err := os.Stat(path)
-		if err != nil || !st.ModTime().After(last) {
+		now := stamp()
+		if now == last {
 			continue
 		}
-		last = st.ModTime()
+		last = now
 		c, err := LoadConfig(path)
 		if err != nil {
 			log.Printf("config not reloaded: %v", err)

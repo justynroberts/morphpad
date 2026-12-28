@@ -1,0 +1,69 @@
+// One file per app or folder. Save and the pad updates. See README "Customising".
+{
+  "bundle": "com.apple.Terminal",
+  "name": "Terminal",
+  "icon": "terminal-window",
+  "keys": [
+    // Shows the branch and change count of whatever directory the front tab is in.
+    { "label": "git", "sub": "status", "icon": "git-branch", "do": { "type": "git status -sb\n" },
+      "live": { "shell": "sh scripts/term-git.sh", "every": 3, "states": [
+        { "match": "dirty$", "tone": "accent" },
+        { "match": "clean$", "color": "#2DA44E" },
+        { "match": "none$",  "tone": "dim" } ] } },
+    { "label": "clear",  "icon": "broom", "sub": "cmd+k",   "do": { "keys": "cmd+k" } },
+    { "label": "stop",   "icon": "hand-palm", "sub": "ctrl+c",  "tone": "warn", "do": { "keys": "ctrl+c" } },
+    { "label": "new tab","icon": "plus-square", "sub": "cmd+t",   "do": { "keys": "cmd+t" } },
+
+    { "label": "diff",   "icon": "git-diff", "color": "#1F6FEB", "sub": "git",     "do": { "type": "git diff\n" } },
+    { "label": "pull",   "icon": "arrow-down", "color": "#2DA44E", "sub": "hold: push",  "do": { "type": "git pull --rebase\n" }, "hold": { "type": "git push\n" } },
+    { "label": "log",    "icon": "list-bullets", "sub": "last 15", "do": { "type": "git log --oneline -15\n" } },
+    { "label": "search", "icon": "magnifying-glass", "sub": "history", "do": { "keys": "ctrl+r" } },
+
+    { "label": "split",  "icon": "columns", "sub": "pane",    "do": { "keys": "cmd+d" } },
+    { "label": "close",  "icon": "x-circle", "sub": "cmd+w",   "tone": "warn", "confirm": true, "do": { "keys": "cmd+w" } },
+    { "label": "prev",   "icon": "caret-left", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+[" } },
+    { "label": "next",   "icon": "caret-right", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } }
+  ],
+  "contexts": [
+    {
+      // Terminal puts the active process name in the window title, which is what these match on.
+      "title": "\\b(nvim|vim|vi)\\b",
+      "name": "vim",
+      "keys": [
+        { "label": "save",   "icon": "floppy-disk", "sub": ":w",     "tone": "accent", "do": [ { "keys": "escape" }, { "type": ":w\n" } ] },
+        { "label": "save+q", "icon": "check-circle", "sub": ":wq",    "do": [ { "keys": "escape" }, { "type": ":wq\n" } ] },
+        { "label": "undo",   "icon": "arrow-u-up-left", "sub": "u",      "do": [ { "keys": "escape" }, { "type": "u" } ] },
+        { "label": "find",   "icon": "magnifying-glass", "sub": "/",      "do": [ { "keys": "escape" }, { "type": "/" } ] },
+
+        { "label": "quit",   "icon": "sign-out", "sub": ":q",     "do": [ { "keys": "escape" }, { "type": ":q\n" } ] },
+        { "label": "bail",   "icon": "prohibit", "sub": ":q!",    "tone": "warn", "confirm": true, "do": [ { "keys": "escape" }, { "type": ":q!\n" } ] },
+        { "label": "redo",   "icon": "arrow-u-up-right", "sub": "ctrl+r", "do": [ { "keys": "escape" }, { "keys": "ctrl+r" } ] },
+        { "label": "vsplit", "icon": "columns", "sub": ":vsp",   "do": [ { "keys": "escape" }, { "type": ":vsp\n" } ] },
+
+        { "label": "top",    "icon": "arrow-line-up", "sub": "gg",     "tone": "dim", "do": [ { "keys": "escape" }, { "type": "gg" } ] },
+        { "label": "bottom", "icon": "arrow-line-down", "sub": "G",      "tone": "dim", "do": [ { "keys": "escape" }, { "type": "G" } ] },
+        { "label": "buf -",  "icon": "caret-left", "sub": ":bp",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bp\n" } ] },
+        { "label": "buf +",  "icon": "caret-right", "sub": ":bn",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bn\n" } ] }
+      ]
+    },
+    {
+      "title": "\\bssh\\b",
+      "name": "ssh",
+      "keys": [
+        { "label": "REMOTE", "icon": "cloud", "sub": "uptime", "tone": "accent", "do": { "type": "hostname; uptime\n" } },
+        { "label": "disk",   "icon": "hard-drives", "sub": "df -h",  "do": { "type": "df -h\n" } },
+        { "label": "memory", "icon": "memory", "sub": "free -h","do": { "type": "free -h\n" } },
+        { "label": "stop",   "icon": "hand-palm", "sub": "ctrl+c", "tone": "warn", "do": { "keys": "ctrl+c" } },
+
+        { "label": "procs",  "icon": "cpu", "sub": "top 15",   "do": { "type": "ps aux --sort=-%cpu | head -15\n" } },
+        { "label": "errors", "icon": "bug", "sub": "journal",  "do": { "type": "journalctl -p err -n 40 --no-pager\n" } },
+        { "label": "failed", "icon": "warning", "sub": "systemd",  "do": { "type": "systemctl --failed\n" } },
+        { "label": "ports",  "icon": "plugs", "sub": "ss -tlnp", "do": { "type": "ss -tlnp\n" } },
+
+        { "label": "docker", "icon": "cube", "sub": "ps",     "do": { "type": "docker ps\n" } },
+        { "label": "clear",  "icon": "broom", "sub": "cmd+k",  "do": { "keys": "cmd+k" } },
+        { "label": "exit",   "icon": "door-open", "sub": "logout", "tone": "warn", "confirm": true, "do": { "type": "exit\n" } }
+      ]
+    }
+  ]
+}

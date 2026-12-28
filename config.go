@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -21,28 +22,6 @@ type Step struct {
 	Open        string `json:"open,omitempty"`        // app name, as in `open -a`
 	URL         string `json:"url,omitempty"`         // opened in the default browser
 	Goto        string `json:"goto,omitempty"`        // pin another layout by name, or "auto"
-}
-
-// Live makes a key dynamic. The command (or builtin) is polled while the key's
-// layout is on the pad. One line of output lands in "sub" (or "label" with
-// into), two lines become label and sub. States restyle the tile when their
-// regex matches the whole output, first match wins.
-type Live struct {
-	Shell   string      `json:"shell,omitempty"`
-	Builtin string      `json:"builtin,omitempty"` // clock
-	Every   float64     `json:"every,omitempty"`   // seconds, default 5
-	Into    string      `json:"into,omitempty"`    // sub (default) | label
-	States  []LiveState `json:"states,omitempty"`
-}
-
-type LiveState struct {
-	Match string `json:"match"`
-	Label string `json:"label,omitempty"`
-	Sub   string `json:"sub,omitempty"`
-	Icon  string `json:"icon,omitempty"`
-	Tone  string `json:"tone,omitempty"`
-	Color string `json:"color,omitempty"`
-	re    *regexp.Regexp
 }
 
 // Steps accepts either a single step object or an array of them.
@@ -66,14 +45,40 @@ func (s *Steps) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-type Key struct {
-	Label string `json:"label"`
+// Live makes a key dynamic. A shell command or builtin is polled while the
+// key's layout is on the pad; a push value is set from outside through the
+// local API (`morphpad set name value`). One line of output lands in "sub"
+// (or "label" with into), two lines become label and sub. States restyle the
+// tile when their regex matches the whole output, first match wins.
+type Live struct {
+	Shell   string      `json:"shell,omitempty"`
+	Builtin string      `json:"builtin,omitempty"` // clock
+	Push    string      `json:"push,omitempty"`    // name of a pushed value
+	Every   float64     `json:"every,omitempty"`   // seconds, default 5
+	Into    string      `json:"into,omitempty"`    // sub (default) | label
+	States  []LiveState `json:"states,omitempty"`
+}
+
+type LiveState struct {
+	Match string `json:"match"`
+	Label string `json:"label,omitempty"`
 	Sub   string `json:"sub,omitempty"`
-	Tone  string `json:"tone,omitempty"`  // "", accent, warn, dim
-	Icon  string `json:"icon,omitempty"`  // file name in icons/ without .png
-	Color string `json:"color,omitempty"` // "#RRGGBB" tile fill, overrides tone
-	Do    Steps  `json:"do"`
-	Live  *Live  `json:"live,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+	Tone  string `json:"tone,omitempty"`
+	Color string `json:"color,omitempty"`
+	re    *regexp.Regexp
+}
+
+type Key struct {
+	Label   string `json:"label"`
+	Sub     string `json:"sub,omitempty"`
+	Tone    string `json:"tone,omitempty"`    // "", accent, warn, dim
+	Icon    string `json:"icon,omitempty"`    // file name in icons/ without .png
+	Color   string `json:"color,omitempty"`   // "#RRGGBB" tile fill, overrides tone
+	Do      Steps  `json:"do"`                // tap
+	Hold    Steps  `json:"hold,omitempty"`    // press and hold
+	Confirm bool   `json:"confirm,omitempty"` // ask for a second tap first
+	Live    *Live  `json:"live,omitempty"`
 }
 
 // NamedLayout is a layout that isn't tied to an app: a folder you reach with
@@ -85,39 +90,64 @@ type NamedLayout struct {
 }
 
 type Context struct {
-	Title string `json:"title"` // regex against the window title
-	Name  string `json:"name"`
+	Title string `json:"title,omitempty"` // regex against the window title
+	URL   string `json:"url,omitempty"`   // regex against the active tab's URL (browsers)
+	Name  string `json:"name,omitempty"`
 	Keys  []*Key `json:"keys"`
 	re    *regexp.Regexp
+	ure   *regexp.Regexp
 }
 
 type App struct {
-	Bundle   string    `json:"bundle"`
+	Bundle   string    `json:"bundle,omitempty"`
+	Bundles  []string  `json:"bundles,omitempty"` // several apps sharing one layout
 	Name     string    `json:"name"`
 	Icon     string    `json:"icon,omitempty"` // shown in the layout menu
 	Keys     []*Key    `json:"keys"`
 	Contexts []Context `json:"contexts,omitempty"`
 }
 
+// fileLayout is what a file in layouts/ holds: an app, a web app (url or
+// title set at the top level, matched in any browser), or a folder.
+type fileLayout struct {
+	App
+	URL   string `json:"url,omitempty"`
+	Title string `json:"title,omitempty"`
+}
+
 type Config struct {
-	Port    string        `json:"port"`  // auto, /dev/cu.xxx, or tcp:host:port
-	Theme   string        `json:"theme"` // dark | light
-	Cols    int           `json:"cols"`  // keys per page = cols x rows
-	Rows    int           `json:"rows"`
-	PollMs  int           `json:"poll_ms"`
-	Icons   string        `json:"icons_dir"` // relative to the config file
-	Dim     int           `json:"dim_after"` // seconds without a touch before the pad dims, 0 = never
-	Layouts []NamedLayout `json:"layouts"`
-	dir     string
-	Default struct {
+	Port       string `json:"port"`  // auto, /dev/cu.xxx, or tcp:host:port
+	Theme      string `json:"theme"` // dark | light
+	Cols       int    `json:"cols"`  // keys per page = cols x rows
+	Rows       int    `json:"rows"`
+	PollMs     int    `json:"poll_ms"`
+	Icons      string `json:"icons_dir"`   // relative to the config file
+	LayoutsDir string `json:"layouts_dir"` // one file per app or folder
+	API        string `json:"api"`         // local HTTP API, "off" to disable
+	Dim        int    `json:"dim_after"`   // seconds without a touch before the pad dims, 0 = never
+	Default    struct {
 		Name string `json:"name"`
 		Icon string `json:"icon,omitempty"`
 		Keys []*Key `json:"keys"`
 	} `json:"default"`
-	Apps []App `json:"apps"`
+	Layouts []NamedLayout `json:"layouts"`
+	Apps    []App         `json:"apps"`
+	dir     string
+	usesURL bool
 }
 
 const maxKeys = 32 // per layout, across all its pages
+
+// browsers we can ask for the active tab's URL, bundle id -> AppleScript name.
+var browsers = map[string]string{
+	"com.google.Chrome":                 "Google Chrome",
+	"com.apple.Safari":                  "Safari",
+	"com.brave.Browser":                 "Brave Browser",
+	"com.microsoft.edgemac":             "Microsoft Edge",
+	"company.thebrowser.Browser":        "Arc",
+	"com.google.Chrome.canary":          "Google Chrome Canary",
+	"com.apple.SafariTechnologyPreview": "Safari Technology Preview",
+}
 
 // Resolved is the layout that should be on the pad right now.
 type Resolved struct {
@@ -182,20 +212,78 @@ func stripJSONC(in []byte) []byte {
 	return out
 }
 
+func decodeConfig(raw []byte) (*Config, error) {
+	c := &Config{Port: "auto", Theme: "dark", Cols: 2, Rows: 2, PollMs: 200,
+		Icons: "icons", LayoutsDir: "layouts", API: "127.0.0.1:7792"}
+	if err := strict(stripJSONC(raw), c); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return c, nil
+}
+
+// ParseConfig handles a single self-contained config, with no layouts folder.
+func ParseConfig(raw []byte) (*Config, error) {
+	c, err := decodeConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	return c, c.finish()
+}
+
+// LoadConfig reads the main config and then every *.json in the layouts
+// folder, in file name order. One file per app keeps each one small.
 func LoadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	c, err := ParseConfig(raw)
+	c, err := decodeConfig(raw)
 	if err != nil {
 		return nil, err
 	}
 	c.dir = filepath.Dir(path)
 	if !filepath.IsAbs(c.Icons) {
-		c.Icons = filepath.Join(filepath.Dir(path), c.Icons)
+		c.Icons = filepath.Join(c.dir, c.Icons)
 	}
-	return c, nil
+	if !filepath.IsAbs(c.LayoutsDir) {
+		c.LayoutsDir = filepath.Join(c.dir, c.LayoutsDir)
+	}
+	files, _ := filepath.Glob(filepath.Join(c.LayoutsDir, "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		var fl fileLayout
+		if err := strict(stripJSONC(raw), &fl); err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Base(f), err)
+		}
+		if fl.Name == "" {
+			fl.Name = strings.TrimSuffix(filepath.Base(f), ".json")
+		}
+		switch {
+		case fl.URL != "" || fl.Title != "":
+			// A web app (or one window of an app): the whole file is one context.
+			a := App{Bundle: fl.Bundle, Bundles: fl.Bundles, Name: fl.Name, Icon: fl.Icon}
+			if a.Bundle == "" && len(a.Bundles) == 0 {
+				for b := range browsers {
+					a.Bundles = append(a.Bundles, b)
+				}
+				sort.Strings(a.Bundles)
+			}
+			a.Contexts = append([]Context{{URL: fl.URL, Title: fl.Title, Keys: fl.Keys}}, fl.Contexts...)
+			c.Apps = append(c.Apps, a)
+		case fl.Bundle != "" || len(fl.Bundles) > 0:
+			c.Apps = append(c.Apps, fl.App)
+		default:
+			if len(fl.Contexts) > 0 {
+				return nil, fmt.Errorf("%s: contexts need a bundle, url or title to hang off", filepath.Base(f))
+			}
+			c.Layouts = append(c.Layouts, NamedLayout{Name: fl.Name, Icon: fl.Icon, Keys: fl.Keys})
+		}
+	}
+	return c, c.finish()
 }
 
 var (
@@ -203,16 +291,24 @@ var (
 	hexColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 )
 
-func ParseConfig(raw []byte) (*Config, error) {
-	c := &Config{Port: "auto", Theme: "dark", Cols: 2, Rows: 2, PollMs: 200, Icons: "icons"}
-	if err := strict(stripJSONC(raw), c); err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+func ciRegex(pat string) (*regexp.Regexp, error) {
+	if pat == "" {
+		return nil, nil
 	}
+	if !strings.HasPrefix(pat, "(?") {
+		pat = "(?i)" + pat
+	}
+	return regexp.Compile(pat)
+}
+
+// finish fills defaults and validates everything, so a bad config is caught
+// at load time with a message that says where.
+func (c *Config) finish() error {
 	if c.Cols < 1 || c.Rows < 1 || c.Cols*c.Rows > 16 {
-		return nil, fmt.Errorf("config: grid %dx%d not supported (max 16 keys per page)", c.Cols, c.Rows)
+		return fmt.Errorf("config: grid %dx%d not supported (max 16 keys per page)", c.Cols, c.Rows)
 	}
 	if c.Theme != "dark" && c.Theme != "light" {
-		return nil, fmt.Errorf("config: theme must be dark or light")
+		return fmt.Errorf("config: theme must be dark or light")
 	}
 	if c.PollMs < 50 {
 		c.PollMs = 50
@@ -224,12 +320,24 @@ func ParseConfig(raw []byte) (*Config, error) {
 		c.Default.Icon = "house"
 	}
 	if err := c.checkKeys("default", c.Default.Keys); err != nil {
-		return nil, err
+		return err
+	}
+	for i := range c.Layouts {
+		l := &c.Layouts[i]
+		if l.Name == "" {
+			return fmt.Errorf("config: layouts[%d] has no name", i)
+		}
+		if l.Icon == "" {
+			l.Icon = "folder"
+		}
+		if err := c.checkKeys(l.Name, l.Keys); err != nil {
+			return err
+		}
 	}
 	for i := range c.Apps {
 		a := &c.Apps[i]
-		if a.Bundle == "" {
-			return nil, fmt.Errorf("config: apps[%d] has no bundle id", i)
+		if a.Bundle == "" && len(a.Bundles) == 0 {
+			return fmt.Errorf("config: apps[%d] (%s) has no bundle id", i, a.Name)
 		}
 		if a.Name == "" {
 			a.Name = a.Bundle
@@ -238,34 +346,30 @@ func ParseConfig(raw []byte) (*Config, error) {
 			a.Icon = "app-window"
 		}
 		if err := c.checkKeys(a.Name, a.Keys); err != nil {
-			return nil, err
+			return err
 		}
 		for j := range a.Contexts {
 			x := &a.Contexts[j]
-			pat := x.Title
-			if !strings.HasPrefix(pat, "(?") {
-				pat = "(?i)" + pat
+			where := a.Name
+			if x.Name != "" {
+				where += " / " + x.Name
 			}
-			re, err := regexp.Compile(pat)
-			if err != nil {
-				return nil, fmt.Errorf("config: %s context %q: %w", a.Name, x.Name, err)
+			if x.Title == "" && x.URL == "" {
+				return fmt.Errorf("config: %s: a context needs a title or url pattern", where)
 			}
-			x.re = re
-			if err := c.checkKeys(a.Name+" / "+x.Name, x.Keys); err != nil {
-				return nil, err
+			var err error
+			if x.re, err = ciRegex(x.Title); err != nil {
+				return fmt.Errorf("config: %s: title: %w", where, err)
 			}
-		}
-	}
-	for i := range c.Layouts {
-		l := &c.Layouts[i]
-		if l.Name == "" {
-			return nil, fmt.Errorf("config: layouts[%d] has no name", i)
-		}
-		if l.Icon == "" {
-			l.Icon = "folder"
-		}
-		if err := c.checkKeys(l.Name, l.Keys); err != nil {
-			return nil, err
+			if x.ure, err = ciRegex(x.URL); err != nil {
+				return fmt.Errorf("config: %s: url: %w", where, err)
+			}
+			if x.URL != "" {
+				c.usesURL = true
+			}
+			if err := c.checkKeys(where, x.Keys); err != nil {
+				return err
+			}
 		}
 	}
 	// goto targets can only be checked once every layout name is known.
@@ -278,14 +382,14 @@ func ParseConfig(raw []byte) (*Config, error) {
 			if k == nil {
 				continue
 			}
-			for _, st := range k.Do {
+			for _, st := range append(append(Steps{}, k.Do...), k.Hold...) {
 				if st.Goto != "" && !names[strings.ToLower(st.Goto)] {
-					return nil, fmt.Errorf("config: %s key %q: goto %q is not a layout name", r.Name, k.Label, st.Goto)
+					return fmt.Errorf("config: %s key %q: goto %q is not a layout name", r.Name, k.Label, st.Goto)
 				}
 			}
 		}
 	}
-	return c, nil
+	return nil
 }
 
 func (c *Config) checkKeys(where string, keys []*Key) error {
@@ -307,7 +411,7 @@ func (c *Config) checkKeys(where string, keys []*Key) error {
 		if k.Color != "" && !hexColor.MatchString(k.Color) {
 			return fmt.Errorf("config: %s key %d: color %q should look like #1F6FEB", where, i, k.Color)
 		}
-		for _, s := range k.Do {
+		for _, s := range append(append(Steps{}, k.Do...), k.Hold...) {
 			if err := s.validate(); err != nil {
 				return fmt.Errorf("config: %s key %d (%s): %w", where, i, k.Label, err)
 			}
@@ -319,23 +423,48 @@ func (c *Config) checkKeys(where string, keys []*Key) error {
 	return nil
 }
 
-// Resolve picks the layout for the focused app and window title. First
-// matching context wins, then the app's base layout, then the default.
-func (c *Config) Resolve(bundle, title string) Resolved {
+func (a *App) matches(bundle string) bool {
+	if a.Bundle == bundle {
+		return bundle != ""
+	}
+	for _, b := range a.Bundles {
+		if b == bundle {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) contextName(x *Context) string {
+	if x.Name == "" {
+		return a.Name
+	}
+	return a.Name + " / " + x.Name
+}
+
+// Resolve picks the layout for the focused app, window title and (in a
+// browser) tab URL. Any matching context wins over an app's base layout, so
+// several files can hang contexts off the same app. Then the default.
+func (c *Config) Resolve(bundle, title, url string) Resolved {
 	for i := range c.Apps {
 		a := &c.Apps[i]
-		if a.Bundle != bundle {
+		if !a.matches(bundle) {
 			continue
 		}
 		for j := range a.Contexts {
 			x := &a.Contexts[j]
-			if x.re.MatchString(title) {
-				return Resolved{Sig: fmt.Sprintf("a%d/c%d", i, j), Name: a.Name + " / " + x.Name, Keys: x.Keys}
+			if (x.re == nil || x.re.MatchString(title)) && (x.ure == nil || x.ure.MatchString(url)) {
+				return Resolved{Sig: fmt.Sprintf("a%d/c%d", i, j), Name: a.contextName(x), Icon: a.Icon, Keys: x.Keys}
 			}
 		}
-		return Resolved{Sig: fmt.Sprintf("a%d", i), Name: a.Name, Keys: a.Keys}
 	}
-	return Resolved{Sig: "default", Name: c.Default.Name, Keys: c.Default.Keys}
+	for i := range c.Apps {
+		a := &c.Apps[i]
+		if a.matches(bundle) && len(a.Keys) > 0 {
+			return Resolved{Sig: fmt.Sprintf("a%d", i), Name: a.Name, Icon: a.Icon, Keys: a.Keys}
+		}
+	}
+	return Resolved{Sig: "default", Name: c.Default.Name, Icon: c.Default.Icon, Keys: c.Default.Keys}
 }
 
 // All lists every layout in the config, in menu order.
@@ -347,10 +476,12 @@ func (c *Config) All() []Resolved {
 	}
 	for i := range c.Apps {
 		a := &c.Apps[i]
-		out = append(out, Resolved{Sig: fmt.Sprintf("a%d", i), Name: a.Name, Icon: a.Icon, Keys: a.Keys})
+		if len(a.Keys) > 0 {
+			out = append(out, Resolved{Sig: fmt.Sprintf("a%d", i), Name: a.Name, Icon: a.Icon, Keys: a.Keys})
+		}
 		for j := range a.Contexts {
 			x := &a.Contexts[j]
-			out = append(out, Resolved{Sig: fmt.Sprintf("a%d/c%d", i, j), Name: a.Name + " / " + x.Name, Icon: a.Icon, Keys: x.Keys})
+			out = append(out, Resolved{Sig: fmt.Sprintf("a%d/c%d", i, j), Name: a.contextName(x), Icon: a.Icon, Keys: x.Keys})
 		}
 	}
 	return out
@@ -360,11 +491,20 @@ func (l *Live) validate() error {
 	if l == nil {
 		return nil
 	}
-	if (l.Shell == "") == (l.Builtin == "") {
-		return fmt.Errorf("needs exactly one of shell or builtin")
+	n := 0
+	for _, set := range []bool{l.Shell != "", l.Builtin != "", l.Push != ""} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return fmt.Errorf("needs exactly one of shell, builtin or push")
 	}
 	if l.Builtin != "" && l.Builtin != "clock" {
 		return fmt.Errorf("unknown builtin %q", l.Builtin)
+	}
+	if l.Push != "" && !iconName.MatchString(l.Push) {
+		return fmt.Errorf("push name %q should be a plain name like build-status", l.Push)
 	}
 	if l.Into != "" && l.Into != "sub" && l.Into != "label" {
 		return fmt.Errorf("into must be sub or label")

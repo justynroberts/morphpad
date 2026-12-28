@@ -13,7 +13,7 @@
 #include <mbedtls/base64.h>
 #include "board.hpp"
 
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 #define MAX_KEYS 32
 #define MAX_ICONS 64
 #define HOST_TIMEOUT_MS 10000
@@ -28,7 +28,7 @@ struct Key {
   char sub[20];
   char icon[24];
   uint8_t tone; // 0 normal, 1 accent, 2 warn, 3 dim
-  bool used, hasBg;
+  bool used, hasBg, hold; // hold: has a long-press action, so a tap is sent on release
   uint32_t bg;
 };
 
@@ -53,6 +53,10 @@ static char layoutName[48];
 static int cols = 2, rows = 2, layoutId = 0, page = 0;
 static bool dark = true, hostUp = false, pinned = false, menuOpen = false;
 static uint32_t lastHostMs = 0, lastHelloMs = 0, lastTouchMs = 0;
+static int pressedKey = 0;      // absolute index of the tile under the finger
+static bool holdSent = false;
+static uint32_t pressStartMs = 0;
+#define HOLD_MS 550
 static int pressed = -1; // -1 none, >=0 tile slot on this page, -2 nav, -3 the touch that woke the screen
 static int dimAfterS = 0;
 static bool dimmed = false;
@@ -186,6 +190,11 @@ static void drawKey(int slot, bool down) {
   lcd.setTextDatum(lgfx::top_right);
   lcd.drawString(k.sub, x + w - pad, y + pad);
   lcd.clearClipRect();
+  // Corner notch: this key does something else on a long press.
+  if (k.hold) {
+    int n = big() ? 16 : 9;
+    lcd.fillTriangle(x + w - 1, y + h - 1 - n, x + w - 1, y + h - 1, x + w - 1 - n, y + h - 1, ink);
+  }
 }
 
 static void drawHeader() {
@@ -319,6 +328,7 @@ static void fillKey(Key &k, JsonVariantConst v) {
   k.tone = v["c"] | 0;
   k.hasBg = !v["bg"].isNull();
   k.bg = v["bg"] | 0;
+  k.hold = v["h"] | false;
   k.used = k.label[0] != 0;
 }
 
@@ -456,6 +466,11 @@ static void pollTouch() {
       pressed = -3;
       return;
     }
+    if (pressed >= 0 && keys[pressedKey].hold && !holdSent && now - pressStartMs > HOLD_MS) {
+      holdSent = true;
+      host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d,\"hold\":true}\n", pressedKey, layoutId);
+      drawKey(pressed, false); // the tile pops back up the moment the hold registers
+    }
     if (pressed != -1 || ty < headerH()) return;
     if (ty >= lcd.height() - navH()) {
       navBtn = constrain((int)(tx / (lcd.width() / 3)), 0, 2);
@@ -474,14 +489,21 @@ static void pollTouch() {
     int slot = r * cols + c, i = page * perPage() + slot;
     if (i >= nKeys || !keys[i].used) return;
     pressed = slot;
-    host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", i, layoutId);
+    pressedKey = i;
+    pressStartMs = now;
+    holdSent = false;
+    // Keys without a hold action fire on touch-down, so they feel instant.
+    if (!keys[i].hold) host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", i, layoutId);
     drawKey(slot, true);
   } else if (pressed != -1 && now - lastTouchMs > 60) {
     // 60ms of no contact before release, resistive panels flicker.
     if (pressed == -2)
       drawNav(-1);
-    else if (pressed >= 0)
+    else if (pressed >= 0) {
+      if (keys[pressedKey].hold && !holdSent)
+        host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", pressedKey, layoutId);
       drawKey(pressed, false);
+    }
     pressed = -1;
   }
 }

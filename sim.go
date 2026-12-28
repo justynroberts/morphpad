@@ -15,7 +15,8 @@ import (
 
 // runSim is a stand-in for the hardware: it speaks the pad protocol over TCP
 // and draws layouts in the terminal, all pages at once. Type a key number and
-// Return to press it, or m for the menu button.
+// Return to press it, h3 to long-press key 3, or m for the menu button.
+// A ~ after a key number marks a key with a hold action.
 func runSim(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:7791", "listen address")
@@ -41,13 +42,14 @@ func runSim(args []string) {
 				mu.Unlock()
 				continue
 			}
-			n, err := strconv.Atoi(txt)
+			hold := strings.HasPrefix(txt, "h")
+			n, err := strconv.Atoi(strings.TrimPrefix(txt, "h"))
 			if err != nil {
 				continue
 			}
 			mu.Lock()
 			if conn != nil {
-				fmt.Fprintf(conn, "{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", n-1, curID)
+				fmt.Fprintf(conn, "{\"t\":\"press\",\"i\":%d,\"id\":%d,\"hold\":%v}\n", n-1, curID, hold)
 			}
 			mu.Unlock()
 		}
@@ -129,6 +131,9 @@ func drawSim(l wireLayout) {
 				a, b := "", ""
 				if i < len(l.Keys) && l.Keys[i] != nil {
 					mark := [...]string{" ", "*", "!", "."}[l.Keys[i].C&3]
+					if l.Keys[i].H {
+						mark += "~"
+					}
 					a = fmt.Sprintf("%2d%s%s", i+1, mark, l.Keys[i].L)
 					b = "    " + l.Keys[i].S
 					if l.Keys[i].Ic != "" {

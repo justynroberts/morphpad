@@ -1,0 +1,43 @@
+// Ableton Live. Shortcuts are Live's Mac defaults; check them against your version.
+// A "hold:" hint means the key does something else on a long press.
+{
+  "bundle": "com.ableton.live",
+  "name": "Ableton",
+  "icon": "waveform",
+  "keys": [
+    { "label": "play",   "sub": "hold: continue", "icon": "play", "color": "#2DA44E",
+      "do": { "keys": "space" }, "hold": { "keys": "shift+space" } },
+    { "label": "record", "sub": "F9", "icon": "record", "tone": "warn", "do": { "keys": "f9" } },
+    { "label": "loop",   "sub": "selection", "icon": "repeat", "do": { "keys": "cmd+l" } },
+    { "label": "view",   "sub": "session / arr", "icon": "swap", "do": { "keys": "tab" } },
+
+    { "label": "track",  "sub": "hold: midi", "icon": "plus-square",
+      "do": { "keys": "cmd+t" }, "hold": { "keys": "cmd+shift+t" } },
+    { "label": "midi clip", "sub": "insert", "icon": "piano-keys", "do": { "keys": "cmd+shift+m" } },
+    { "label": "duplicate", "sub": "cmd+d", "icon": "copy", "do": { "keys": "cmd+d" } },
+    { "label": "quantize", "sub": "hold: settings", "icon": "metronome",
+      "do": { "keys": "cmd+u" }, "hold": { "keys": "cmd+shift+u" } },
+
+    { "label": "split",  "sub": "cmd+e", "icon": "scissors", "do": { "keys": "cmd+e" } },
+    { "label": "consolidate", "sub": "cmd+j", "icon": "arrows-merge", "do": { "keys": "cmd+j" } },
+    { "label": "group",  "sub": "hold: ungroup", "icon": "stack-simple",
+      "do": { "keys": "cmd+g" }, "hold": { "keys": "cmd+shift+g" } },
+    { "label": "rename", "sub": "cmd+r", "icon": "pencil-simple", "do": { "keys": "cmd+r" } },
+
+    { "label": "browser", "sub": "show / hide", "icon": "sidebar", "tone": "dim", "do": { "keys": "cmd+alt+b" } },
+    { "label": "detail",  "sub": "show / hide", "icon": "sliders", "tone": "dim", "do": { "keys": "cmd+alt+l" } },
+    { "label": "grid -",  "sub": "narrower", "icon": "minus-circle", "tone": "dim", "do": { "keys": "cmd+1" } },
+    { "label": "grid +",  "sub": "wider", "icon": "plus-circle", "tone": "dim", "do": { "keys": "cmd+2" } },
+
+    { "label": "undo",   "sub": "hold: redo", "icon": "arrow-u-up-left",
+      "do": { "keys": "cmd+z" }, "hold": { "keys": "cmd+shift+z" } },
+    { "label": "save",   "sub": "cmd+s", "icon": "floppy-disk", "tone": "accent", "do": { "keys": "cmd+s" } },
+    { "label": "export", "sub": "audio", "icon": "export", "do": { "keys": "cmd+shift+r" } },
+    { "label": "draw",   "sub": "b", "icon": "pencil-simple", "do": { "type": "b" } }
+
+    // Live tiles from inside Ableton: anything that can make an HTTP request (a Max for Live
+    // device, a remote script, an MCP server) can drive a tile. For example
+    //   curl -d "128 bpm" http://127.0.0.1:7792/set/live-tempo
+    // , { "label": "tempo", "icon": "metronome", "do": { "keys": "cmd+shift+u" }, "live": { "push": "live-tempo" } }
+  ]
+}
