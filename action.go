@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
+	"regexp"
 	"strings"
-	"time"
 )
 
 // macOS virtual key codes (ANSI positions).
@@ -35,7 +34,6 @@ const (
 // parseCombo turns "cmd+shift+k" into a key code and CGEvent modifier flags.
 func parseCombo(s string) (code uint16, flags uint64, err error) {
 	parts := strings.Split(strings.ToLower(strings.TrimSpace(s)), "+")
-	// "cmd++" style: a trailing empty part means the literal plus key (shift+=)
 	have := false
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
@@ -65,97 +63,141 @@ func parseCombo(s string) (code uint16, flags uint64, err error) {
 	return code, flags, nil
 }
 
-func (s Step) validate() error {
-	n := 0
-	for _, set := range []bool{s.Keys != "", s.Type != "", s.Shell != "", s.Shortcut != "", s.AppleScript != "", s.Wait > 0, s.Open != "", s.URL != "", s.Goto != ""} {
+// kind names the step's action, and is how validate checks there is exactly one.
+func (s Step) kinds() []string {
+	var k []string
+	add := func(set bool, name string) {
 		if set {
-			n++
+			k = append(k, name)
 		}
 	}
-	if n != 1 {
-		return fmt.Errorf("each step needs exactly one of keys/type/shell/shortcut/applescript/wait/open/url/goto")
+	add(s.Keys != "", "keys")
+	add(s.Type != "", "type")
+	add(s.Shell != "", "shell")
+	add(s.Shortcut != "", "shortcut")
+	add(s.AppleScript != "", "applescript")
+	add(s.Wait > 0, "wait")
+	add(s.Open != "", "open")
+	add(s.URL != "", "url")
+	add(s.Goto != "", "goto")
+	add(s.Copy != "", "copy")
+	add(s.Paste != "", "paste")
+	add(s.Notify != "", "notify")
+	add(s.Stop != "", "stop")
+	add(s.AI != "", "ai")
+	add(s.Ask != "", "ask")
+	add(s.If != "", "if")
+	add(s.Repeat > 0, "repeat")
+	add(s.WaitFor != nil, "wait_for")
+	return k
+}
+
+func (s Step) kind() string {
+	if k := s.kinds(); len(k) == 1 {
+		return k[0]
 	}
-	if s.Keys != "" {
-		_, _, err := parseCombo(s.Keys)
-		return err
+	return "?"
+}
+
+var varName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*$`)
+
+func (s Step) validate() error {
+	k := s.kinds()
+	if len(k) != 1 {
+		return fmt.Errorf("each step needs exactly one action (keys, type, shell, applescript, shortcut, open, url, wait, wait_for, goto, copy, paste, notify, ai, ask, if, repeat, stop), found %d", len(k))
+	}
+	kind := k[0]
+	if s.Keys != "" && !strings.Contains(s.Keys, "{{") {
+		if _, _, err := parseCombo(s.Keys); err != nil {
+			return err
+		}
+	}
+	if s.As != "" && !varName.MatchString(s.As) {
+		return fmt.Errorf("as %q should be a plain name", s.As)
+	}
+	if kind != "ai" && (s.With != "" || s.Model != "" || s.System != "") {
+		return fmt.Errorf("with, model and system only go on an ai step")
+	}
+	if kind == "ask" && (len(s.Choices) < 1 || len(s.Choices) > 15) {
+		return fmt.Errorf("ask needs between 1 and 15 choices")
+	}
+	if kind != "ask" && len(s.Choices) > 0 {
+		return fmt.Errorf("choices only go on an ask step")
+	}
+	if kind != "if" && (s.Matches != "" || len(s.Then) > 0 || len(s.Else) > 0) {
+		return fmt.Errorf("matches, then and else only go on an if step")
+	}
+	if kind == "if" {
+		if _, err := ciRegex(s.Matches); err != nil {
+			return err
+		}
+	}
+	if kind == "repeat" && (len(s.Steps) == 0 || s.Repeat > 1000) {
+		return fmt.Errorf("repeat needs steps, and at most 1000 rounds")
+	}
+	if kind != "repeat" && len(s.Steps) > 0 {
+		return fmt.Errorf("steps only go on a repeat step")
+	}
+	if s.WaitFor != nil {
+		if s.WaitFor.App == "" && s.WaitFor.Title == "" {
+			return fmt.Errorf("wait_for needs an app or a title")
+		}
+		for _, p := range []string{s.WaitFor.App, s.WaitFor.Title} {
+			if _, err := ciRegex(p); err != nil {
+				return err
+			}
+		}
+	}
+	for _, nested := range []Steps{s.Then, s.Else, s.Steps} {
+		for _, n := range nested {
+			if err := n.validate(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-// Runner executes macros one at a time so two quick taps never interleave.
-type Runner struct {
-	q      chan job
-	dryRun bool
-	dir    string       // working directory for shell steps, so scripts/ resolves
-	Goto   func(string) // layout switch, handled by the daemon rather than the OS
+// macroUI is how a running macro talks to the tile that started it.
+type macroUI struct {
+	progress func(text string) // show this in the tile's hint line
+	done     func(err error, touched bool)
 }
 
 type job struct {
 	steps Steps
-	done  func()
+	ui    macroUI
+}
+
+// Runner executes macros one at a time so two quick taps never interleave.
+// Everything that touches the pad or the daemon's state comes in as a hook.
+type Runner struct {
+	q      chan job
+	dryRun bool
+	dir    string // working directory for shell steps, so scripts/ resolves
+
+	Goto  func(string)                                        // switch layout
+	Ask   func(title string, choices []string) (string, bool) // question on the pad
+	Focus func() Focus                                        // what's in front right now
+	Live  func(name string) string                            // a pushed or polled value
+	AI    func() AIConfig
 }
 
 func NewRunner(dry bool) *Runner {
 	r := &Runner{q: make(chan job, 16), dryRun: dry}
 	go func() {
 		for j := range r.q {
-			for _, s := range j.steps {
-				r.step(s)
-			}
-			if j.done != nil {
-				j.done()
-			}
+			r.runJob(j)
 		}
 	}()
 	return r
 }
 
-func (r *Runner) Run(s Steps, done func()) {
+func (r *Runner) Run(s Steps, ui macroUI) {
 	select {
-	case r.q <- job{s, done}:
+	case r.q <- job{s, ui}:
 	default:
 		log.Printf("action queue full, dropped a press")
-	}
-}
-
-func (r *Runner) step(s Step) {
-	if s.Goto != "" {
-		if r.Goto != nil {
-			r.Goto(s.Goto)
-		}
-		return
-	}
-	if r.dryRun {
-		log.Printf("dry-run: %+v", s)
-		return
-	}
-	switch {
-	case s.Keys != "":
-		code, flags, _ := parseCombo(s.Keys)
-		postKey(code, flags)
-		time.Sleep(15 * time.Millisecond)
-	case s.Type != "":
-		typeText(s.Type)
-	case s.Shell != "":
-		c := exec.Command(userShell(), "-lc", s.Shell)
-		c.Dir = r.dir
-		run(c)
-	case s.Open != "":
-		run(exec.Command("open", "-a", s.Open))
-	case s.URL != "":
-		run(exec.Command("open", s.URL))
-	case s.Shortcut != "":
-		run(exec.Command("shortcuts", "run", s.Shortcut))
-	case s.AppleScript != "":
-		run(exec.Command("osascript", "-e", s.AppleScript))
-	case s.Wait > 0:
-		time.Sleep(time.Duration(s.Wait) * time.Millisecond)
-	}
-}
-
-func run(c *exec.Cmd) {
-	if out, err := c.CombinedOutput(); err != nil {
-		log.Printf("%s failed: %v: %s", c.Path, err, strings.TrimSpace(string(out)))
 	}
 }
 

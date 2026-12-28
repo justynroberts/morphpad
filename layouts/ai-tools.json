@@ -1,0 +1,49 @@
+// AI tools that work on whatever you have selected, in any app. A folder: reach it from the
+// Desktop tile or the menu. Each key is a small macro: grab the selection, ask a model, put
+// the answer somewhere. They use the default provider from morphpad.json unless a step says
+// "with". Rewrite the prompts to taste.
+{
+  "name": "AI",
+  "icon": "magic-wand",
+  "keys": [
+    { "label": "fix text", "sub": "replaces selection", "icon": "check-circle", "color": "#8250DF", "do": [
+        { "if": "{{selection}}", "else": [ { "notify": "Select some text first" }, { "stop": "nothing selected" } ] },
+        { "ai": "Fix the spelling, grammar and punctuation in the text below. Keep the wording and tone. Return only the corrected text.\n\n{{selection}}", "as": "fixed" },
+        { "paste": "{{fixed}}" } ] },
+
+    { "label": "shorten", "sub": "replaces selection", "icon": "scissors", "do": [
+        { "if": "{{selection}}", "else": [ { "notify": "Select some text first" }, { "stop": "nothing selected" } ] },
+        { "ai": "Make the text below about half as long. Keep the substance and the voice. Return only the new text.\n\n{{selection}}", "as": "short" },
+        { "paste": "{{short}}" } ] },
+
+    // Asks on the pad which tone to take, then drafts.
+    { "label": "reply", "sub": "to selection", "icon": "chat-text", "do": [
+        { "if": "{{selection}}", "else": [ { "notify": "Select the message first" }, { "stop": "nothing selected" } ] },
+        { "ask": "Reply how?", "choices": ["friendly", "brief", "firm"], "as": "tone" },
+        { "ai": "Draft a reply to the message below. Tone: {{tone}}. Plain English, no filler. Return only the reply.\n\n{{selection}}", "as": "reply" },
+        { "copy": "{{reply}}" },
+        { "notify": "Reply is on the clipboard" } ] },
+
+    { "label": "back", "sub": "desktop", "icon": "arrow-left", "tone": "dim", "do": { "goto": "auto" } },
+
+    { "label": "explain", "sub": "to clipboard", "icon": "list-bullets", "do": [
+        { "if": "{{selection}}", "else": [ { "notify": "Select something first" }, { "stop": "nothing selected" } ] },
+        { "ai": "Explain the following clearly and briefly, for someone technical who is new to it.\n\n{{selection}}", "as": "answer" },
+        { "copy": "{{answer}}" },
+        { "notify": "Explanation is on the clipboard" } ] },
+
+    { "label": "summarise", "sub": "the clipboard", "icon": "text-align-left", "do": [
+        { "if": "{{clipboard}}", "else": [ { "notify": "The clipboard is empty" }, { "stop": "nothing copied" } ] },
+        { "ai": "Summarise the following in five bullet points, most important first.\n\n{{clipboard}}", "as": "summary" },
+        { "copy": "{{summary}}" },
+        { "notify": "Summary is on the clipboard" } ] },
+
+    // Same selection, a different model. Needs the openai provider's model set in morphpad.json
+    // and its key stored with: morphpad secret set OPENAI_API_KEY
+    { "label": "2nd opinion", "sub": "openai", "icon": "detective", "do": [
+        { "if": "{{selection}}", "else": [ { "notify": "Select something first" }, { "stop": "nothing selected" } ] },
+        { "ai": "Review the following critically. What is wrong, risky or missing? Be specific and brief.\n\n{{selection}}", "with": "openai", "as": "review" },
+        { "copy": "{{review}}" },
+        { "notify": "Review is on the clipboard" } ] }
+  ]
+}

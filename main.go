@@ -30,6 +30,7 @@ type state struct {
 	id        int
 
 	learn *learnSession // non-nil while the pad is in learn mode
+	ask   *askSession   // non-nil while a macro is waiting for a pick on the pad
 
 	armed   int // key waiting for its confirming second tap, -1 if none
 	armedID int
@@ -67,6 +68,8 @@ func (s *state) menuLayout() Resolved {
 // current must be called with mu held.
 func (s *state) current() (r Resolved, pin, menu bool) {
 	switch {
+	case s.ask != nil:
+		return s.ask.layout(), false, false
 	case s.learn != nil:
 		return s.learn.layout(), false, false
 	case s.menu:
@@ -220,6 +223,50 @@ func main() {
 		}
 		s.mu.Unlock()
 	}
+	// sendKeyFor is sendKey for macros: it finds the tile by layout rather than
+	// by layout id, because a macro can outlive several redraws of its layout.
+	sendKeyFor := func(sig string, i int, k *Key) {
+		s.mu.Lock()
+		cur, _, _ := s.current()
+		id := s.id
+		s.mu.Unlock()
+		if cur.Sig == sig {
+			sendKey(id, i, k)
+		}
+	}
+	runner.Focus = func() Focus {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.lastFocus
+	}
+	runner.Live = func(name string) string { return s.live.snapshot()["push:"+name] }
+	runner.AI = func() AIConfig {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.cfg.AI
+	}
+	runner.Ask = func(title string, choices []string) (string, bool) {
+		sess := &askSession{title: title, choices: choices, reply: make(chan askReply, 1)}
+		s.mu.Lock()
+		s.ask = sess
+		s.id++
+		s.mu.Unlock()
+		push()
+		var rep askReply
+		select {
+		case rep = <-sess.reply:
+		case <-time.After(60 * time.Second):
+			log.Printf("ask: %q timed out", title)
+		}
+		s.mu.Lock()
+		if s.ask == sess {
+			s.ask = nil
+			s.id++
+		}
+		s.mu.Unlock()
+		push()
+		return rep.pick, rep.ok
+	}
 	runner.Goto = func(name string) {
 		s.mu.Lock()
 		s.menu = false
@@ -250,7 +297,7 @@ func main() {
 			log.Printf("pad: wifi %s %s", m.State, m.IP)
 		case "menu":
 			s.mu.Lock()
-			if s.learn != nil { // the learning screen has its own way out
+			if s.learn != nil || s.ask != nil { // the learning screen has its own way out
 				s.mu.Unlock()
 				return
 			}
@@ -263,6 +310,17 @@ func main() {
 			// A press that raced a layout change belongs to the old layout: drop it.
 			if m.ID != s.id || m.I < 0 {
 				s.mu.Unlock()
+				return
+			}
+			if s.ask != nil {
+				sess := s.ask
+				s.mu.Unlock()
+				switch {
+				case m.I < len(sess.choices):
+					sess.answer(askReply{sess.choices[m.I], true})
+				case m.I == len(sess.choices):
+					sess.answer(askReply{})
+				}
 				return
 			}
 			if s.learn != nil {
@@ -334,14 +392,32 @@ func main() {
 				rk := renderKey(k, s.live)
 				sendKey(id, i, &rk)
 			}
-			{
-				log.Printf("%s: %s > %s", how, r.Name, k.Label)
-				runner.Run(steps, func() {
+			log.Printf("%s: %s > %s", how, r.Name, k.Label)
+			sig := r.Sig
+			runner.Run(steps, macroUI{
+				progress: func(text string) {
+					rk := renderKey(k, s.live)
+					rk.Sub = text
+					sendKeyFor(sig, i, &rk)
+				},
+				done: func(err error, touched bool) {
+					if err != nil {
+						// The tile says so for a few seconds, then goes back to normal.
+						rk := renderKey(k, s.live)
+						rk.Label, rk.Sub, rk.Tone, rk.Color = "failed", "see the log", "warn", ""
+						sendKeyFor(sig, i, &rk)
+						time.Sleep(3 * time.Second)
+						touched = true
+					}
+					if touched {
+						rk := renderKey(k, s.live)
+						sendKeyFor(sig, i, &rk)
+					}
 					// Give the OS a beat to settle, then refresh the live tiles.
 					time.Sleep(150 * time.Millisecond)
 					s.live.kick()
-				})
-			}
+				},
+			})
 		}
 	}
 	go link.Run()
@@ -402,7 +478,7 @@ func main() {
 		changed := r.Sig != s.focus.Sig
 		s.lastFocus, s.focus = f, r
 		// The pad only redraws if it's actually following focus right now.
-		visible := changed && !s.menu && s.pinned == nil && s.learn == nil
+		visible := changed && !s.menu && s.pinned == nil && s.learn == nil && s.ask == nil
 		if visible {
 			s.id++
 		}
@@ -454,4 +530,32 @@ func watchConfig(path string, apply func(*Config)) {
 		}
 		apply(c)
 	}
+}
+
+// askSession is a macro paused on a question. Its choices are the tiles.
+type askSession struct {
+	title   string
+	choices []string
+	reply   chan askReply
+}
+
+type askReply struct {
+	pick string
+	ok   bool
+}
+
+func (a *askSession) answer(r askReply) {
+	select {
+	case a.reply <- r:
+	default: // already answered
+	}
+}
+
+func (a *askSession) layout() Resolved {
+	keys := make([]*Key, 0, len(a.choices)+1)
+	for _, c := range a.choices {
+		keys = append(keys, &Key{Label: c, Icon: "arrow-right"})
+	}
+	keys = append(keys, &Key{Label: "cancel", Sub: "stop the macro", Icon: "x-circle", Tone: "dim"})
+	return Resolved{Sig: "ask", Name: a.title, Keys: keys}
 }

@@ -90,7 +90,7 @@ func toWire(k *Key, haveIcon map[string]bool) *wireKey {
 // encodeLayout sends every key of the layout. cols x rows is the size of one
 // page; the pad pages through the rest itself with its back/forward buttons.
 func encodeLayout(c *Config, r Resolved, id int, pin, menu bool, haveIcon map[string]bool) []byte {
-	w := wireLayout{T: "layout", ID: id, Name: padText(r.Name), Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Dim: c.Dim, Pin: pin, Menu: menu}
+	w := wireLayout{T: "layout", ID: id, Name: padTextN(r.Name, 40), Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Dim: c.Dim, Pin: pin, Menu: menu}
 	for _, k := range r.Keys {
 		if k == nil || k.Label == "" {
 			w.Keys = append(w.Keys, nil)

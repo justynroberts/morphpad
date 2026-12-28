@@ -123,15 +123,86 @@ own tile. The API listens on localhost only. It can set display values, switch
 layout (`POST /goto/<name>`) and report state (`GET /state`); it can't run
 macros. Set `"api": "off"` to disable it.
 
+## Macros
+
+A key's `do` (and `hold`) is a macro: a list of steps run in order on the Mac.
+Beyond the simple steps in the table further down, a macro can hold values,
+branch, loop, ask you something on the pad, wait for a window and call a model.
+
+```jsonc
+{ "label": "reply", "icon": "chat-text", "do": [
+    { "if": "{{selection}}", "else": [ { "notify": "Select the message first" }, { "stop": "nothing selected" } ] },
+    { "ask": "Reply how?", "choices": ["friendly", "brief", "firm"], "as": "tone" },
+    { "ai": "Draft a reply to the message below. Tone: {{tone}}.\n\n{{selection}}", "as": "reply" },
+    { "copy": "{{reply}}" },
+    { "notify": "Reply is on the clipboard" } ] }
+```
+
+| Step | What it does |
+|---|---|
+| `"as": "name"` on a step | stores that step's output as `{{name}}`. Works on `shell`, `applescript`, `ai`, `ask` |
+| `if` / `matches` / `then` / `else` | branch on a value. With `matches` it's a regex; without, anything non-empty that isn't false/0/no/off counts |
+| `repeat` / `steps` | run the nested steps N times |
+| `ask` / `choices` | pause and show the choices as tiles on the pad, plus cancel. Times out after a minute |
+| `wait_for` | `{ "app": "com.apple.finder", "title": "Downloads", "timeout": 5000 }`: carry on when that window is in front |
+| `ai` | send a prompt to a model. Options: `with` (provider), `system`, `model` |
+| `copy` / `paste` | set the clipboard, or paste text into the front app and put the clipboard back |
+| `notify` | macOS notification |
+| `stop` | end the macro here |
+| `"ignore_error": true` | carry on if this step fails. Otherwise a failed step ends the macro |
+
+Variables, usable in any text field:
+
+| Variable | Value |
+|---|---|
+| `{{selection}}`, `{{clipboard}}` | selected text in the front app, clipboard text |
+| `{{app}}`, `{{bundle}}`, `{{title}}`, `{{url}}` | front app, its window title, browser tab URL |
+| `{{date}}`, `{{time}}` | today, now |
+| `{{last}}` | output of the last step that produced any |
+| `{{live.name}}` | a value pushed with `morphpad set name ...` |
+| `{{env.NAME}}`, `{{secret.NAME}}` | environment variable, Keychain secret |
+| `{{anything}}` | whatever a step stored with `"as": "anything"` |
+
+While a macro runs, its tile shows where it is (`2/5 thinking`). If a step
+fails the tile says "failed" for three seconds and the reason is in the log.
+Macros run one at a time, in the order you pressed them.
+
+**AI providers** live in the `ai` block of `morphpad.json`. A provider is a
+command that takes the prompt (`claude -p` is built in, and it uses whatever
+login the CLI already has) or an OpenAI-compatible chat endpoint, which covers
+OpenAI itself and a local Ollama. Endpoint providers need a `model` set.
+
+**Secrets** stay out of the config:
+
+    ./morphpad secret set OPENAI_API_KEY
+
+stores the value in the macOS Keychain, and `{{secret.OPENAI_API_KEY}}` reads it.
+
+Things that bite:
+
+- In `shell` steps a variable is passed as a quoted environment reference, so
+  write `git commit -m {{msg}}` with no quotes of your own. Selected text can't
+  break out into the command line that way.
+- `{{selection}}` works by sending cmd+c and reading the clipboard, then putting
+  the old clipboard back. Only plain text survives: an image on the clipboard is
+  lost. Same for `paste`.
+- Keystroke steps go to whatever has focus when they fire. Use `wait_for`
+  rather than a fixed `wait` when a macro crosses apps.
+- An `ai` step sends your selection or clipboard to that provider. Don't point
+  it at text you wouldn't paste into the model yourself.
+- A model's answer that gets pasted or run is unreviewed. The shipped AI commit
+  key shows the message and asks on the pad before committing for that reason.
+
 ## Shipped layouts
 
 | File | Follows |
 |---|---|
-| `terminal.json` | Terminal, with vim and ssh contexts and a live git tile |
+| `terminal.json` | Terminal, with vim and ssh contexts, a live git tile and an AI commit key |
 | `claude-code.json` | Claude Code in a terminal: stop, mode, approve, common asks |
 | `claude.json` | Claude desktop app and claude.ai, plus the shared prompts |
 | `chatgpt.json` | ChatGPT desktop app and chatgpt.com, plus the shared prompts |
 | `prompts.json` | the shared prompt tiles: tap sends, hold types without sending |
+| `ai-tools.json` | the AI folder: fix, shorten, reply, explain, summarise the selection in any app |
 | `ableton-live.json` | Ableton Live transport, tracks, editing, views |
 | `system.json` | the System folder of live stats and toggles |
 
@@ -276,7 +347,8 @@ Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.6. The daemon, config, protocol, TCP transport, icons, live keys, folders,
+v0.7. The macro engine (variables, branching, loops, capture, pad questions,
+progress, AI providers) is tested with fakes for the keyboard and clipboard. The daemon, config, protocol, TCP transport, icons, live keys, folders,
 hot reload, push API, hold, confirm, the layout tooling and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
 `serial_darwin.go`), the firmware and the macOS commands behind the shipped live

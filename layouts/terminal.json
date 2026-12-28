@@ -22,7 +22,19 @@
     { "label": "split",  "icon": "columns", "sub": "pane",    "do": { "keys": "cmd+d" } },
     { "label": "close",  "icon": "x-circle", "sub": "cmd+w",   "tone": "warn", "confirm": true, "do": { "keys": "cmd+w" } },
     { "label": "prev",   "icon": "caret-left", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+[" } },
-    { "label": "next",   "icon": "caret-right", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } }
+    { "label": "next",   "icon": "caret-right", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } },
+
+    // Writes a commit message for what's staged in the front tab's directory, shows it as a
+    // notification, and asks on the pad before committing.
+    { "label": "ai commit", "sub": "staged changes", "icon": "git-commit", "color": "#8250DF", "do": [
+        { "shell": "cd \"$(sh scripts/term-cwd.sh)\" && git diff --staged", "as": "diff" },
+        { "if": "{{diff}}", "else": [ { "notify": "Nothing is staged" }, { "stop": "nothing staged" } ] },
+        { "ai": "Write a git commit message for this diff. One summary line under 60 characters, a blank line, then up to three short bullet points. Return only the message.\n\n{{diff}}", "as": "msg" },
+        { "notify": "{{msg}}" },
+        { "ask": "Commit with this?", "choices": ["commit", "copy only"], "as": "go" },
+        { "if": "{{go}}", "matches": "^commit$",
+          "then": [ { "shell": "cd \"$(sh scripts/term-cwd.sh)\" && git commit -m {{msg}}" } ],
+          "else": [ { "copy": "{{msg}}" } ] } ] }
   ],
   "contexts": [
     {

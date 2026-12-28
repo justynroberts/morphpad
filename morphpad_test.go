@@ -1,6 +1,9 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,7 +79,7 @@ func TestAll(t *testing.T) {
 	for _, r := range all {
 		names = append(names, r.Name)
 	}
-	if got := strings.Join(names, ","); got != "Desktop,Prompts,System,Ableton,ChatGPT,Claude Code,Claude,Terminal,Terminal / vim,Terminal / ssh" {
+	if got := strings.Join(names, ","); got != "Desktop,AI,Prompts,System,Ableton,ChatGPT,Claude Code,Claude,Terminal,Terminal / vim,Terminal / ssh" {
 		t.Fatalf("menu order: %s", got)
 	}
 	for _, tc := range []struct{ bundle, title, url, want string }{
@@ -266,5 +269,124 @@ func TestWebAppAndScaffold(t *testing.T) {
 	}
 	if w := toWire(c.Resolve("com.apple.Safari", "", "localhost:5173").Keys[0], nil); !w.H {
 		t.Error("hold flag should reach the pad")
+	}
+}
+
+// runMacro runs steps synchronously through the real engine with fake hooks.
+func runMacro(t *testing.T, r *Runner, src string) (typed []string, err error) {
+	t.Helper()
+	var steps Steps
+	if e := json.Unmarshal([]byte(src), &steps); e != nil {
+		t.Fatal(e)
+	}
+	for _, s := range steps {
+		if e := s.validate(); e != nil {
+			t.Fatal(e)
+		}
+	}
+	fakeMu.Lock()
+	fakeTyped = nil
+	fakeMu.Unlock()
+	r.runJob(job{steps, macroUI{done: func(e error, _ bool) { err = e }}})
+	fakeMu.Lock()
+	defer fakeMu.Unlock()
+	return append([]string{}, fakeTyped...), err
+}
+
+func TestMacros(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		var in struct {
+			Model    string
+			Messages []struct{ Role, Content string }
+		}
+		json.NewDecoder(q.Body).Decode(&in)
+		last := in.Messages[len(in.Messages)-1].Content
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{
+			"content": in.Model + "|" + q.Header.Get("Authorization") + "|" + in.Messages[0].Role + "|" + last}}}})
+	}))
+	defer api.Close()
+	t.Setenv("MORPHPAD_FAKE_SELECTION", `it's "quoted"; rm -rf /tmp/nope`)
+	t.Setenv("TEST_KEY", "sk-test")
+	asked := ""
+	r := &Runner{dir: t.TempDir()}
+	r.Ask = func(title string, c []string) (string, bool) { asked = title; return c[1], true }
+	r.Focus = func() Focus { return Focus{Bundle: "com.me.app", Title: "Export done", URL: "http://x"} }
+	r.Live = func(n string) string { return map[string]string{"build": "failing"}[n] }
+	r.AI = func() AIConfig {
+		return AIConfig{Default: "echo", Providers: map[string]*AIProvider{
+			"echo":  {Cmd: []string{"echo"}},
+			"cat":   {Cmd: []string{"cat"}, Stdin: true},
+			"http":  {URL: api.URL, Model: "m1", Key: "{{secret.TEST_KEY}}"},
+			"blank": {URL: api.URL},
+		}}
+	}
+
+	// Capture, branch on it, and prove a hostile selection can't escape the shell.
+	typed, err := runMacro(t, r, `[
+	  {"shell": "printf '%s' {{selection}}", "as": "sel"},
+	  {"if": "{{live.build}}", "matches": "fail", "then": [{"type": "bad:{{sel}}"}], "else": [{"type": "good"}]},
+	  {"if": "{{nothing}}", "then": [{"type": "never"}]} ]`)
+	if err == nil || !strings.Contains(err.Error(), "unknown variable") {
+		t.Errorf("unknown variable should fail the macro, got %v", err)
+	}
+	if len(typed) != 1 || typed[0] != "type:bad:it's \"quoted\"; rm -rf /tmp/nope" {
+		t.Errorf("capture/if: %q", typed)
+	}
+
+	// Ask on the pad, loop, focus variables, truthiness, stop.
+	typed, err = runMacro(t, r, `[
+	  {"ask": "Deploy {{bundle}} where?", "choices": ["staging", "production"], "as": "target"},
+	  {"repeat": 2, "steps": [{"type": "{{target}}"}]},
+	  {"if": "false", "then": [{"type": "no"}], "else": [{"type": "{{title}}@{{url}}"}]},
+	  {"shell": "exit 3", "ignore_error": true},
+	  {"wait_for": {"app": "com\\.me", "title": "export"}},
+	  {"stop": "done here"},
+	  {"type": "unreachable"} ]`)
+	if err != nil || asked != "Deploy com.me.app where?" {
+		t.Errorf("ask: %v %q", err, asked)
+	}
+	if got := strings.Join(typed, ","); got != "type:production,type:production,type:Export done@http://x" {
+		t.Errorf("ask/repeat/if: %s", got)
+	}
+
+	// Failures stop the macro; wait_for times out rather than hanging.
+	if typed, err = runMacro(t, r, `[{"shell": "echo oops >&2; exit 2"}, {"type": "after"}]`); err == nil || len(typed) != 0 || !strings.Contains(err.Error(), "oops") {
+		t.Errorf("failing shell: %v %q", err, typed)
+	}
+	if _, err = runMacro(t, r, `[{"wait_for": {"title": "never there", "timeout": 150}}]`); err == nil {
+		t.Error("wait_for should time out")
+	}
+
+	// AI: command providers by argument and by stdin, an HTTP provider with a
+	// secret key, and last / paste with the clipboard put back.
+	clipSet("mine")
+	typed, err = runMacro(t, r, `[
+	  {"ai": "hello {{selection}}", "as": "a"},
+	  {"ai": "piped", "with": "cat", "system": "sys"},
+	  {"type": "{{last}}"},
+	  {"ai": "q", "with": "http", "system": "be brief", "as": "h"},
+	  {"type": "{{h}}"},
+	  {"paste": "{{a}}"},
+	  {"copy": "kept {{clipboard}}"} ]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"type:sys\n\npiped", "type:m1|Bearer sk-test|system|q", "key:9:0x100000"}
+	if strings.Join(typed, ",") != strings.Join(want, ",") {
+		t.Errorf("ai: %q", typed)
+	}
+	if clipGet() != "kept mine" {
+		t.Errorf("clipboard after paste/copy: %q", clipGet())
+	}
+	if _, err = runMacro(t, r, `[{"ai": "q", "with": "blank"}]`); err == nil || !strings.Contains(err.Error(), "no model") {
+		t.Errorf("missing model: %v", err)
+	}
+
+	// Nonsense is caught when the config loads, not when the key is pressed.
+	for _, bad := range []string{`{"type":"a","keys":"cmd+k"}`, `{"ask":"q"}`, `{"if":"x","matches":"("}`, `{"repeat":2}`, `{"type":"a","choices":["x"]}`, `{"shell":"x","as":"bad name"}`} {
+		var s Step
+		if json.Unmarshal([]byte(bad), &s) == nil && s.validate() == nil {
+			t.Errorf("should not validate: %s", bad)
+		}
 	}
 }

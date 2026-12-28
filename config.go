@@ -11,17 +11,77 @@ import (
 	"strings"
 )
 
-// Step is one action. Exactly one field is set.
+// Step is one action in a macro. Exactly one action field is set; "as",
+// "ignore_error" and the options that belong to an action ride alongside it.
+// Text fields can use {{variables}}: see macro.go.
 type Step struct {
 	Keys        string `json:"keys,omitempty"`        // "cmd+shift+k"
 	Type        string `json:"type,omitempty"`        // literal text, \n presses Return
-	Shell       string `json:"shell,omitempty"`       // run via zsh -lc
+	Shell       string `json:"shell,omitempty"`       // run via zsh -lc; output can be captured
 	Shortcut    string `json:"shortcut,omitempty"`    // macOS Shortcuts name
-	AppleScript string `json:"applescript,omitempty"` // osascript -e
+	AppleScript string `json:"applescript,omitempty"` // osascript -e; output can be captured
 	Wait        int    `json:"wait,omitempty"`        // milliseconds
 	Open        string `json:"open,omitempty"`        // app name, as in `open -a`
 	URL         string `json:"url,omitempty"`         // opened in the default browser
 	Goto        string `json:"goto,omitempty"`        // pin another layout by name, or "auto"
+	Copy        string `json:"copy,omitempty"`        // put text on the clipboard
+	Paste       string `json:"paste,omitempty"`       // paste text into the front app, clipboard restored after
+	Notify      string `json:"notify,omitempty"`      // macOS notification
+	Stop        string `json:"stop,omitempty"`        // end the macro here, with a reason for the log
+
+	AI     string `json:"ai,omitempty"`     // prompt for a model; the answer is the step's output
+	With   string `json:"with,omitempty"`   // which provider from the config's "ai" block
+	Model  string `json:"model,omitempty"`  // override the provider's model (HTTP providers)
+	System string `json:"system,omitempty"` // system prompt
+
+	Ask     string   `json:"ask,omitempty"`     // question shown on the pad; the pick is the output
+	Choices []string `json:"choices,omitempty"` // tiles to pick from
+
+	If      string `json:"if,omitempty"`      // a value, usually a {{variable}}
+	Matches string `json:"matches,omitempty"` // regex it must match; without it, "non-empty and not false/0/no/off"
+	Then    Steps  `json:"then,omitempty"`
+	Else    Steps  `json:"else,omitempty"`
+
+	Repeat int   `json:"repeat,omitempty"` // run "steps" this many times
+	Steps  Steps `json:"steps,omitempty"`
+
+	WaitFor *WaitSpec `json:"wait_for,omitempty"` // block until a window is in front
+
+	As          string `json:"as,omitempty"`           // store this step's output as {{name}}
+	IgnoreError bool   `json:"ignore_error,omitempty"` // carry on if this step fails
+}
+
+// WaitSpec replaces fixed sleeps in cross-app macros: wait until the front
+// app and window title match, then carry on.
+type WaitSpec struct {
+	App     string `json:"app,omitempty"`     // bundle id, or a regex on it
+	Title   string `json:"title,omitempty"`   // regex on the window title
+	Timeout int    `json:"timeout,omitempty"` // ms, default 5000
+}
+
+// AIProvider is either a command that takes the prompt (claude -p, ollama run)
+// or an OpenAI-compatible chat completions endpoint.
+type AIProvider struct {
+	Cmd   []string `json:"cmd,omitempty"`
+	Stdin bool     `json:"stdin,omitempty"` // feed the prompt on stdin instead of as the last argument
+	URL   string   `json:"url,omitempty"`
+	Model string   `json:"model,omitempty"`
+	Key   string   `json:"key,omitempty"` // usually "{{secret.OPENAI_API_KEY}}"
+}
+
+type AIConfig struct {
+	Default   string                 `json:"default,omitempty"`
+	Providers map[string]*AIProvider `json:"providers,omitempty"`
+}
+
+// eachStep visits every step, including the ones nested in if and repeat.
+func eachStep(steps Steps, fn func(Step)) {
+	for _, s := range steps {
+		fn(s)
+		eachStep(s.Then, fn)
+		eachStep(s.Else, fn)
+		eachStep(s.Steps, fn)
+	}
 }
 
 // Steps accepts either a single step object or an array of them.
@@ -134,6 +194,7 @@ type Config struct {
 		Icon string `json:"icon,omitempty"`
 		Keys []*Key `json:"keys"`
 	} `json:"default"`
+	AI      AIConfig      `json:"ai"`
 	Layouts []NamedLayout `json:"layouts"`
 	Apps    []App         `json:"apps"`
 	dir     string
@@ -334,6 +395,23 @@ func (c *Config) finish() error {
 	if c.Default.Name == "" {
 		c.Default.Name = "Desktop"
 	}
+	if c.AI.Providers == nil {
+		c.AI.Providers = map[string]*AIProvider{}
+	}
+	if c.AI.Providers["claude"] == nil {
+		c.AI.Providers["claude"] = &AIProvider{Cmd: []string{"claude", "-p"}}
+	}
+	if c.AI.Default == "" {
+		c.AI.Default = "claude"
+	}
+	for name, p := range c.AI.Providers {
+		if (len(p.Cmd) == 0) == (p.URL == "") {
+			return fmt.Errorf("config: ai provider %q needs exactly one of cmd or url", name)
+		}
+	}
+	if c.AI.Providers[c.AI.Default] == nil {
+		return fmt.Errorf("config: ai default %q is not a provider", c.AI.Default)
+	}
 	if c.Default.Icon == "" {
 		c.Default.Icon = "house"
 	}
@@ -429,10 +507,18 @@ func (c *Config) finish() error {
 			if k == nil {
 				continue
 			}
-			for _, st := range append(append(Steps{}, k.Do...), k.Hold...) {
-				if st.Goto != "" && !names[strings.ToLower(st.Goto)] {
-					return fmt.Errorf("config: %s key %q: goto %q is not a layout name", r.Name, k.Label, st.Goto)
+			var bad error
+			eachStep(append(append(Steps{}, k.Do...), k.Hold...), func(st Step) {
+				// A goto built from a variable can only be checked when it runs.
+				if st.Goto != "" && !strings.Contains(st.Goto, "{{") && !names[strings.ToLower(st.Goto)] {
+					bad = fmt.Errorf("config: %s key %q: goto %q is not a layout name", r.Name, k.Label, st.Goto)
 				}
+				if st.AI != "" && st.With != "" && c.AI.Providers[st.With] == nil {
+					bad = fmt.Errorf("config: %s key %q: ai provider %q is not in the config", r.Name, k.Label, st.With)
+				}
+			})
+			if bad != nil {
+				return bad
 			}
 		}
 	}

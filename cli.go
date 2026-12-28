@@ -23,6 +23,7 @@ var subcommands = map[string]func([]string){
 	"check":     runCheck,
 	"icons":     runIcons,
 	"set":       runSet,
+	"secret":    runSecret,
 	"install":   func(a []string) { runInstall(a, false) },
 	"uninstall": func(a []string) { runInstall(a, true) },
 }
@@ -227,6 +228,26 @@ func runSet(args []string) {
 	resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		die("daemon said", resp.Status)
+	}
+}
+
+// runSecret keeps API keys in the Keychain, where macros read them as
+// {{secret.NAME}}. The value is typed at the Keychain tool's own prompt, so it
+// never appears in a command line, a config file or this program's memory.
+func runSecret(args []string) {
+	if len(args) != 2 || (args[0] != "set" && args[0] != "rm") {
+		die("usage: morphpad secret set NAME   |   morphpad secret rm NAME")
+	}
+	var c *exec.Cmd
+	if args[0] == "set" {
+		fmt.Println("Type or paste the value at the prompt.")
+		c = exec.Command("security", "add-generic-password", "-U", "-s", "morphpad", "-a", args[1], "-w")
+	} else {
+		c = exec.Command("security", "delete-generic-password", "-s", "morphpad", "-a", args[1])
+	}
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		die("keychain:", err)
 	}
 }
 

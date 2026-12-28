@@ -176,7 +176,9 @@ var folds = strings.NewReplacer(
 
 // padText makes a string safe for the pad: its fonts are 7-bit ASCII and each
 // field holds 19 characters. Accents fold, anything else unprintable drops.
-func padText(s string) string {
+func padText(s string) string { return padTextN(s, 19) }
+
+func padTextN(s string, max int) string {
 	s = folds.Replace(strings.TrimSpace(s))
 	var b strings.Builder
 	n := 0
@@ -184,7 +186,7 @@ func padText(s string) string {
 		if r < 32 || r > 126 {
 			continue
 		}
-		if n == 19 {
+		if n == max {
 			break
 		}
 		b.WriteRune(r)

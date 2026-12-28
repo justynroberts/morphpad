@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -39,8 +40,40 @@ func watchFocus(_ time.Duration, out chan<- Focus) {
 	select {}
 }
 
-func postKey(code uint16, flags uint64) { log.Printf("key code=%d flags=%#x", code, flags) }
-func typeText(s string)                 { log.Printf("type %q", s) }
+// Off macOS, keystrokes are only logged, and the clipboard and selection are
+// stand-ins so macros can be tested end to end.
+var (
+	fakeTyped []string
+	fakeClip  string
+)
+
+func postKey(code uint16, flags uint64) {
+	log.Printf("key code=%d flags=%#x", code, flags)
+	fakeMu.Lock()
+	fakeTyped = append(fakeTyped, fmt.Sprintf("key:%d:%#x", code, flags))
+	fakeMu.Unlock()
+}
+
+func typeText(s string) {
+	log.Printf("type %q", s)
+	fakeMu.Lock()
+	fakeTyped = append(fakeTyped, "type:"+s)
+	fakeMu.Unlock()
+}
+
+func clipGet() string {
+	fakeMu.Lock()
+	defer fakeMu.Unlock()
+	return fakeClip
+}
+
+func clipSet(s string) {
+	fakeMu.Lock()
+	fakeClip = s
+	fakeMu.Unlock()
+}
+
+func selectedText() string { return os.Getenv("MORPHPAD_FAKE_SELECTION") }
 
 // Off macOS, learn mode is simulated for testing: a stdin line "!key cmd+t"
 // counts as that shortcut pressed in the last focused app, whose menus are

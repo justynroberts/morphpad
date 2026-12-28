@@ -12,6 +12,19 @@
   "rows": 2,
   "poll_ms": 200,
 
+  // Models for "ai" steps in macros. A provider is a command that takes the prompt, or an
+  // OpenAI-compatible chat endpoint. Steps use "default" unless they say "with".
+  // Set a model before using the openai or ollama providers. Keys never go in this file:
+  //   morphpad secret set OPENAI_API_KEY
+  "ai": {
+    "default": "claude",
+    "providers": {
+      "claude": { "cmd": ["claude", "-p"] },
+      "openai": { "url": "https://api.openai.com/v1/chat/completions", "model": "", "key": "{{secret.OPENAI_API_KEY}}" },
+      "ollama": { "url": "http://127.0.0.1:11434/v1/chat/completions", "model": "" }
+    }
+  },
+
   // Layouts for apps and folders live in layouts/, one file each. This file holds the
   // settings and the default layout. Everything is reloaded when you save; a typo is
   // logged and the old config stays.
@@ -23,6 +36,8 @@
   //          or color ("#1F6FEB"), and do.
   // do:      one step or a list. keys, type, shell, open (app), url, shortcut, applescript,
   //          wait (ms), goto (another layout's name, or "auto").
+  //          Macros can also branch, loop, ask you a question on the pad, wait for a window,
+  //          call a model and use {{variables}}: see "Macros" in the README.
   // hold:    same shape as do, runs on a long press. confirm: true asks for a second tap.
   // live:    makes the key dynamic. "shell" (or "builtin": "clock") is polled every "every"
   //          seconds while the key is on the pad. One line of output fills sub, two lines
@@ -68,7 +83,7 @@
       { "label": "system", "sub": "folder", "icon": "gauge", "color": "#1F6FEB", "do": { "goto": "System" } },
 
       { "label": "terminal", "sub": "open", "icon": "terminal-window", "do": { "open": "Terminal" } },
-      { "label": "mission",  "sub": "ctrl+up", "icon": "squares-four", "do": { "keys": "ctrl+up" } },
+      { "label": "ai tools", "sub": "folder", "icon": "magic-wand", "color": "#8250DF", "do": { "goto": "AI" } },
       { "label": "shot",     "sub": "region", "icon": "camera", "do": { "keys": "cmd+shift+4" } },
       { "label": "lock",     "sub": "screen", "icon": "lock", "tone": "warn", "confirm": true, "do": { "keys": "ctrl+cmd+q" } }
     ]
