@@ -14,7 +14,8 @@ import (
 )
 
 // runSim is a stand-in for the hardware: it speaks the pad protocol over TCP
-// and draws layouts in the terminal. Type a key number and Return to press it.
+// and draws layouts in the terminal, all pages at once. Type a key number and
+// Return to press it, or m for the menu button.
 func runSim(args []string) {
 	fs := flag.NewFlagSet("sim", flag.ExitOnError)
 	addr := fs.String("listen", "127.0.0.1:7791", "listen address")
@@ -31,7 +32,16 @@ func runSim(args []string) {
 	go func() {
 		in := bufio.NewScanner(os.Stdin)
 		for in.Scan() {
-			n, err := strconv.Atoi(strings.TrimSpace(in.Text()))
+			txt := strings.TrimSpace(in.Text())
+			if txt == "m" {
+				mu.Lock()
+				if conn != nil {
+					fmt.Fprintf(conn, "{\"t\":\"menu\",\"id\":%d}\n", curID)
+				}
+				mu.Unlock()
+				continue
+			}
+			n, err := strconv.Atoi(txt)
 			if err != nil {
 				continue
 			}
@@ -50,7 +60,8 @@ func runSim(args []string) {
 		mu.Lock()
 		conn = c
 		mu.Unlock()
-		fmt.Fprintln(c, `{"t":"hello","w":320,"h":240,"fw":"sim"}`)
+		fmt.Fprintln(c, `{"t":"hello","w":320,"h":240,"fw":"sim","ic":40}`)
+		nIcons := 0
 		sc := bufio.NewScanner(c)
 		sc.Buffer(make([]byte, 4096), 64*1024)
 		for sc.Scan() {
@@ -61,6 +72,10 @@ func runSim(args []string) {
 			switch l.T {
 			case "ping":
 				fmt.Fprintln(c, `{"t":"pong"}`)
+			case "icon":
+				nIcons++
+			case "iconclear":
+				nIcons = 0
 			case "wifi":
 				fmt.Fprintln(c, `{"t":"wifi","state":"up","ip":"127.0.0.1"}`)
 			}
@@ -71,6 +86,7 @@ func runSim(args []string) {
 			curID = l.ID
 			mu.Unlock()
 			drawSim(l)
+			fmt.Printf("  (%d icons cached)\n", nIcons)
 		}
 		mu.Lock()
 		conn = nil
@@ -80,25 +96,43 @@ func runSim(args []string) {
 }
 
 func drawSim(l wireLayout) {
-	const w = 16
-	line := strings.Repeat("+"+strings.Repeat("-", w), l.Cols) + "+"
-	fmt.Printf("\n%s  [%s, id %d]\n", strings.ToUpper(l.Name), l.Theme, l.ID)
-	for r := 0; r < l.Rows; r++ {
-		fmt.Println(line)
-		top, bot := "", ""
-		for c := 0; c < l.Cols; c++ {
-			i := r*l.Cols + c
-			a, b := "", ""
-			if i < len(l.Keys) && l.Keys[i] != nil {
-				mark := [...]string{" ", "*", "!", "."}[l.Keys[i].C&3]
-				a = fmt.Sprintf("%2d%s%s", i+1, mark, l.Keys[i].L)
-				b = "    " + l.Keys[i].S
-			}
-			top += fmt.Sprintf("|%-*.*s", w, w, a)
-			bot += fmt.Sprintf("|%-*.*s", w, w, b)
-		}
-		fmt.Println(top + "|")
-		fmt.Println(bot + "|")
+	const w = 18
+	per := l.Cols * l.Rows
+	pages := (len(l.Keys) + per - 1) / per
+	if pages < 1 {
+		pages = 1
 	}
-	fmt.Println(line)
+	line := strings.Repeat("+"+strings.Repeat("-", w), l.Cols) + "+"
+	flags := ""
+	if l.Pin {
+		flags += " PIN"
+	}
+	if l.Menu {
+		flags += " MENU"
+	}
+	fmt.Printf("\n%s%s  [%s, id %d, %d page(s)]\n", strings.ToUpper(l.Name), flags, l.Theme, l.ID, pages)
+	for pg := 0; pg < pages; pg++ {
+		for r := 0; r < l.Rows; r++ {
+			fmt.Println(line)
+			top, bot := "", ""
+			for c := 0; c < l.Cols; c++ {
+				i := pg*per + r*l.Cols + c
+				a, b := "", ""
+				if i < len(l.Keys) && l.Keys[i] != nil {
+					mark := [...]string{" ", "*", "!", "."}[l.Keys[i].C&3]
+					a = fmt.Sprintf("%2d%s%s", i+1, mark, l.Keys[i].L)
+					b = "    " + l.Keys[i].S
+					if l.Keys[i].Ic != "" {
+						b = "   [" + l.Keys[i].Ic + "]"
+					}
+				}
+				top += fmt.Sprintf("|%-*.*s", w, w, a)
+				bot += fmt.Sprintf("|%-*.*s", w, w, b)
+			}
+			fmt.Println(top + "|")
+			fmt.Println(bot + "|")
+		}
+		fmt.Println(line)
+		fmt.Printf("  [ < ]  [ menu: m ]  [ > ]   page %d/%d\n", pg+1, pages)
+	}
 }

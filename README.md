@@ -4,6 +4,11 @@ A context aware macro pad for the Mac. A small Go daemon watches which app and
 window you're in, pushes the matching key layout to a CYD touchscreen over USB
 serial, and runs the macro when you tap a key.
 
+The screen is four big icon tiles per page, with back, menu and forward buttons
+underneath. Layouts with more than four keys spill onto further pages. The menu
+button lists every layout so you can pin one and stop it following focus; pick
+`auto` in the menu to go back.
+
 The pad is deliberately dumb. It draws what it's told and reports touches. All
 the logic, layouts and macros live in one config file on the Mac, so changing a
 layout never means reflashing.
@@ -18,7 +23,8 @@ layout never means reflashing.
     make run-sim    # tab 2: the daemon
 
 Switch between Terminal, vim in Terminal, an ssh session and any other app and
-watch the layout change. Type a key number and Return in the sim tab to press it.
+watch the layout change. The sim shows every page at once. Type a key number and
+Return to press it, or `m` for the menu button.
 Add `-dry-run` to the daemon to log actions instead of firing them.
 
 ## Permissions
@@ -41,6 +47,7 @@ empty and key presses are silently dropped by macOS.
 
 Then `make run`. Port `auto` picks the first USB serial device. Opening the port
 resets most ESP32 boards, so expect a second or so before the first layout shows.
+Serial runs at 230400.
 
 Other CYD variants: add a block to `firmware/src/board.hpp` and an env to
 `platformio.ini`. Nothing else is resolution specific.
@@ -74,13 +81,15 @@ Things that bite:
 |---|---|
 | `port` | `auto`, a device path, `tcp:host:port`, or a comma separated list tried in order |
 | `theme` | `dark` or `light` |
-| `cols`, `rows` | grid size, 4x3 by default |
+| `cols`, `rows` | keys per page, 2x2 by default. Up to 32 keys per layout, paged |
+| `icons_dir` | folder of icon PNGs, `icons` next to the config by default |
 | `default` | layout for any app without its own |
 | `apps[].bundle` | bundle id, e.g. `com.apple.Terminal` (`osascript -e 'id of app "Terminal"'`) |
 | `apps[].contexts[].title` | regex on the window title, first match wins, case insensitive |
 
-Each key has `label`, optional `sub` and `tone` (`accent`, `warn`, `dim`), and
-`do`, which is one step or a list:
+Each key has a `label`, and optionally `sub` (small hint, top right), `icon`,
+`tone` (`accent`, `warn`, `dim`) or `color` (`"#1F6FEB"`, any tile fill, text
+flips to black or white to suit). Then `do`, which is one step or a list:
 
 | Step | Example |
 |---|---|
@@ -91,16 +100,26 @@ Each key has `label`, optional `sub` and `tone` (`accent`, `warn`, `dim`), and
 | `applescript` | `"tell application \"Music\" to playpause"` |
 | `wait` | `250` (ms) |
 
+### Icons
+
+`icons/` holds 81 icons from the Phosphor fill set (MIT, licence in the folder)
+as 128px PNGs. To add one, drop any PNG with a transparent background in there
+and use its file name without `.png`. The daemon scales each icon to the size
+the pad asks for and sends it as a 1-bit mask, which the pad tints to match the
+tile. So icons are single colour, and bold solid shapes read best. The pad
+caches them, so a layout is only slow the first time it appears (under a second
+over USB on the 4" screen).
+
 Terminal contexts work because Terminal.app puts the active process name in the
 window title. If yours doesn't, turn it on in Terminal > Settings > Profiles >
 Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.2. The daemon, config, protocol, TCP transport and simulator are tested on
+v0.3. The daemon, config, protocol, TCP transport, icons and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
 `serial_darwin.go`) and the firmware, WiFi included, have not been compiled or
 run yet.
 
 Next: config hot reload, launchd plist, idle dimming for battery use, swipe
-pages, icons, BLE transport, a config editor.
+gestures, BLE transport, a config editor.

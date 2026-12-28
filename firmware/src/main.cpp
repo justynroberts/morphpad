@@ -1,41 +1,59 @@
 // morphpad firmware: draws the layout the host sends, reports touches.
 // Protocol is newline delimited JSON (see link.go on the host side), spoken
-// over USB serial at 115200 and, once WiFi is provisioned, over TCP as well.
+// over USB serial at 230400 and, once WiFi is provisioned, over TCP as well.
 // The pad answers on whichever link the host last used.
+//
+// Screen: header strip, a page of big icon tiles (2x2 by default), and a nav
+// strip with back / menu / forward. Paging is local, so it's instant.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <mbedtls/base64.h>
 #include "board.hpp"
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 #define MAX_KEYS 32
+#define MAX_ICONS 64
 #define HOST_TIMEOUT_MS 10000
 #define TCP_PORT 7791
 #define MDNS_NAME "morphpad" // reachable as morphpad.local
+#define BAUD 230400
 
 static LGFX lcd;
 
 struct Key {
   char label[20];
   char sub[20];
+  char icon[24];
   uint8_t tone; // 0 normal, 1 accent, 2 warn, 3 dim
-  bool used;
+  bool used, hasBg;
+  uint32_t bg;
+};
+
+struct Icon {
+  char name[24];
+  uint8_t *data; // 1-bit mask, rows byte padded, MSB first
+  uint16_t w, h;
 };
 
 struct Palette {
-  uint32_t bg, line, text, dim, accent, warn;
+  uint32_t bg, line, text, dim, tile, tileDim, accent, onAccent, warn, onWarn;
 };
-static const Palette DARK = {0x0B0C0FU, 0x2A2E36U, 0xE6E8ECU, 0x7D838FU, 0xFFB000U, 0xFF5A4FU};
-static const Palette LIGHT = {0xF3F1EAU, 0xC9C5BAU, 0x15161AU, 0x6B6F78U, 0xB85C00U, 0xC22B1FU};
+static const Palette DARK = {0x0B0C0FU, 0x2A2E36U, 0xE6E8ECU, 0x7D838FU, 0x1E222AU,
+                             0x14171CU, 0xFFB000U, 0x0B0C0FU, 0xD63B2FU, 0xFFFFFFU};
+static const Palette LIGHT = {0xF3F1EAU, 0xC9C5BAU, 0x15161AU, 0x6B6F78U, 0xDFDBD0U,
+                              0xE9E6DDU, 0xB85C00U, 0xFFFFFFU, 0xC22B1FU, 0xFFFFFFU};
 
 static Key keys[MAX_KEYS];
+static Icon icons[MAX_ICONS];
+static int nIcons = 0, nKeys = 0;
 static char layoutName[48];
-static int cols = 4, rows = 3, layoutId = 0;
-static bool dark = true, hostUp = false;
+static int cols = 2, rows = 2, layoutId = 0, page = 0;
+static bool dark = true, hostUp = false, pinned = false, menuOpen = false;
 static uint32_t lastHostMs = 0, lastHelloMs = 0, lastTouchMs = 0;
-static int pressed = -1;
+static int pressed = -1; // -1 none, >=0 tile slot on this page, -2 nav
 
 static Preferences prefs;
 static WiFiServer server(TCP_PORT);
@@ -45,77 +63,201 @@ static String serialLine, tcpLine;
 static bool wifiWanted = false, wifiUp = false, wifiReported = true;
 static uint32_t wifiStartMs = 0;
 
+// ---- geometry -------------------------------------------------------------
+
 static const Palette &pal() { return dark ? DARK : LIGHT; }
 static bool big() { return lcd.width() >= 400; }
-static int headerH() { return big() ? 40 : 26; }
+static int headerH() { return big() ? 36 : 22; }
+static int navH() { return big() ? 76 : 46; }
+static int gap() { return big() ? 8 : 4; }
+static int iconSize() { return big() ? 96 : 40; }
+static int perPage() { return cols * rows; }
+static int pages() { return max(1, (nKeys + perPage() - 1) / perPage()); }
 static int cellW() { return lcd.width() / cols; }
-static int cellH() { return (lcd.height() - headerH()) / rows; }
-static const lgfx::IFont *labelFont() { return big() ? (const lgfx::IFont *)&fonts::FreeMonoBold12pt7b : (const lgfx::IFont *)&fonts::Font2; }
-static const lgfx::IFont *smallFont() { return big() ? (const lgfx::IFont *)&fonts::FreeMono9pt7b : (const lgfx::IFont *)&fonts::Font0; }
+static int cellH() { return (lcd.height() - headerH() - navH()) / rows; }
+static const lgfx::IFont *labelFont() { return big() ? (const lgfx::IFont *)&fonts::FreeSansBold18pt7b : (const lgfx::IFont *)&fonts::FreeSansBold9pt7b; }
+static const lgfx::IFont *smallFont() { return big() ? (const lgfx::IFont *)&fonts::FreeSans9pt7b : (const lgfx::IFont *)&fonts::Font0; }
 
 static void sendHello(Stream &to) {
-  to.printf("{\"t\":\"hello\",\"w\":%d,\"h\":%d,\"fw\":\"%s\",\"ip\":\"%s\"}\n", (int)lcd.width(), (int)lcd.height(),
-            FW_VERSION, wifiUp ? WiFi.localIP().toString().c_str() : "");
+  to.printf("{\"t\":\"hello\",\"w\":%d,\"h\":%d,\"fw\":\"%s\",\"ic\":%d,\"ip\":\"%s\"}\n", (int)lcd.width(),
+            (int)lcd.height(), FW_VERSION, iconSize(), wifiUp ? WiFi.localIP().toString().c_str() : "");
 }
 
-static void drawKey(int i, bool down) {
+// ---- icons ----------------------------------------------------------------
+
+static Icon *findIcon(const char *name) {
+  if (!*name) return nullptr;
+  for (int i = 0; i < nIcons; i++)
+    if (!strcmp(icons[i].name, name)) return &icons[i];
+  return nullptr;
+}
+
+static void clearIcons() {
+  for (int i = 0; i < nIcons; i++) free(icons[i].data);
+  nIcons = 0;
+}
+
+static void storeIcon(const char *name, int w, int h, const char *b64) {
+  if (!*name || w < 1 || h < 1 || w > 128 || h > 128) return;
+  size_t need = (size_t)((w + 7) / 8) * h, got = 0;
+  uint8_t *buf = (uint8_t *)malloc(need);
+  if (!buf) return;
+  if (mbedtls_base64_decode(buf, need, &got, (const unsigned char *)b64, strlen(b64)) != 0 || got != need) {
+    free(buf);
+    return;
+  }
+  Icon *ic = findIcon(name);
+  if (ic) {
+    free(ic->data);
+  } else if (nIcons < MAX_ICONS) {
+    ic = &icons[nIcons++];
+    strlcpy(ic->name, name, sizeof(ic->name));
+  } else {
+    free(buf); // the host sends iconclear before this can happen
+    return;
+  }
+  ic->data = buf;
+  ic->w = w;
+  ic->h = h;
+}
+
+// ---- drawing --------------------------------------------------------------
+
+static void tileColours(const Key &k, uint32_t &fill, uint32_t &ink) {
   const Palette &p = pal();
+  if (k.hasBg) {
+    fill = k.bg;
+    uint32_t lum = (((fill >> 16) & 0xFF) * 299 + ((fill >> 8) & 0xFF) * 587 + (fill & 0xFF) * 114) / 1000;
+    ink = lum > 150 ? 0x0B0C0FU : 0xFFFFFFU;
+    return;
+  }
+  switch (k.tone) {
+  case 1: fill = p.accent; ink = p.onAccent; break;
+  case 2: fill = p.warn; ink = p.onWarn; break;
+  case 3: fill = p.tileDim; ink = p.dim; break;
+  default: fill = p.tile; ink = p.text; break;
+  }
+}
+
+static void drawKey(int slot, bool down) {
+  const Palette &p = pal();
+  int g = gap();
+  int x = (slot % cols) * cellW() + g / 2, y = headerH() + (slot / cols) * cellH() + g / 2;
+  int w = cellW() - g, h = cellH() - g;
+  int i = page * perPage() + slot;
+  if (i >= nKeys || !keys[i].used) {
+    lcd.fillRect(x, y, w, h, p.bg);
+    return;
+  }
   const Key &k = keys[i];
-  int cw = cellW(), ch = cellH();
-  int x = (i % cols) * cw, y = headerH() + (i / cols) * ch;
-  uint32_t bg = (down && k.used) ? p.text : p.bg;
-  lcd.fillRect(x + 1, y + 1, cw - 1, ch - 1, bg);
-  if (!k.used) return;
+  uint32_t fill, ink;
+  tileColours(k, fill, ink);
+  if (down) {
+    // Pressed: the tile flips to its ink colour.
+    uint32_t t = fill;
+    fill = ink;
+    ink = t;
+  }
+  lcd.fillRoundRect(x, y, w, h, 4, fill);
 
-  uint32_t fg = p.text;
-  if (k.tone == 1) fg = p.accent;
-  if (k.tone == 2) fg = p.warn;
-  if (k.tone == 3) fg = p.dim;
-  if (down) fg = p.bg;
-  if (k.tone == 1 && !down) lcd.fillRect(x + 1, y + 1, 3, ch - 1, p.accent);
-
-  int pad = big() ? 14 : 9;
-  lcd.setClipRect(x + 1, y + 1, cw - 2, ch - 2);
-  lcd.setTextDatum(lgfx::top_left);
+  int pad = big() ? 16 : 8;
+  int textLeft = x + pad;
+  lcd.setClipRect(x, y, w, h);
+  Icon *ic = findIcon(k.icon);
+  if (ic) {
+    lcd.drawBitmap(x + pad, y + pad, ic->data, ic->w, ic->h, ink);
+    textLeft = x + pad + ic->w + pad;
+  }
   lcd.setFont(labelFont());
-  lcd.setTextColor(fg);
-  lcd.drawString(k.label, x + pad, y + pad);
-  int labelH = lcd.fontHeight();
+  lcd.setTextColor(ink);
+  lcd.setTextDatum(lgfx::bottom_left);
+  lcd.drawString(k.label, x + pad, y + h - pad + (big() ? 6 : 3));
+  // Hint sits top right, clipped so it can never run into the icon.
+  lcd.setClipRect(textLeft, y, x + w - textLeft, h);
   lcd.setFont(smallFont());
-  lcd.setTextColor(down ? p.bg : p.dim);
-  lcd.drawString(k.sub, x + pad, y + pad + labelH + (big() ? 6 : 4));
+  lcd.setTextDatum(lgfx::top_right);
+  lcd.drawString(k.sub, x + w - pad, y + pad);
   lcd.clearClipRect();
 }
 
 static void drawHeader() {
   const Palette &p = pal();
-  int h = headerH();
+  int h = headerH(), m = big() ? 14 : 8;
   lcd.fillRect(0, 0, lcd.width(), h, p.bg);
   lcd.setFont(smallFont());
   lcd.setTextDatum(lgfx::middle_left);
   lcd.setTextColor(p.dim);
   String name = layoutName;
   name.toUpperCase();
-  lcd.drawString(name, big() ? 14 : 9, h / 2);
-  // Link indicator, the only accent in the header. Square on USB, outlined on WiFi.
-  int s = big() ? 8 : 6;
-  int x = lcd.width() - s - (big() ? 14 : 9), y = (h - s) / 2;
+  int nx = m;
+  if (pinned) {
+    lcd.setTextColor(p.accent);
+    lcd.drawString("PIN", nx, h / 2);
+    nx += lcd.textWidth("PIN ") + 2;
+    lcd.setTextColor(p.dim);
+  }
+  lcd.drawString(name, nx, h / 2);
+
+  // Right side: link square (filled on USB, outlined on WiFi), then page n/m.
+  int s = big() ? 10 : 6;
+  int x = lcd.width() - s - m, y = (h - s) / 2;
   uint32_t c = hostUp ? p.accent : p.line;
   if (host == &Serial)
     lcd.fillRect(x, y, s, s, c);
   else
     lcd.drawRect(x, y, s, s, c);
-  lcd.drawFastHLine(0, h, lcd.width(), p.line);
+  if (pages() > 1) {
+    char buf[12];
+    snprintf(buf, sizeof(buf), "%d/%d", page + 1, pages());
+    lcd.setTextDatum(lgfx::middle_right);
+    lcd.drawString(buf, x - m, h / 2);
+  }
+}
+
+// Nav strip: back, menu, forward. Three tiles, same language as the keys.
+static void drawNav(int downBtn) {
+  const Palette &p = pal();
+  int g = gap(), top = lcd.height() - navH(), bw = lcd.width() / 3;
+  bool multi = pages() > 1;
+  for (int b = 0; b < 3; b++) {
+    int x = b * bw + g / 2, y = top + g / 2, w = bw - g, h = navH() - g;
+    bool active = (b == 1) || multi;
+    uint32_t fill = (b == 1 && menuOpen) ? p.accent : p.tile;
+    uint32_t ink = (b == 1 && menuOpen) ? p.onAccent : (active ? p.text : p.line);
+    if (downBtn == b && active) {
+      uint32_t t = fill;
+      fill = ink;
+      ink = t;
+    }
+    lcd.fillRoundRect(x, y, w, h, 4, fill);
+    int cx = x + w / 2, cy = y + h / 2, r = h / 4;
+    if (b == 0) {
+      lcd.fillTriangle(cx - r, cy, cx + r * 2 / 3, cy - r, cx + r * 2 / 3, cy + r, ink);
+    } else if (b == 2) {
+      lcd.fillTriangle(cx + r, cy, cx - r * 2 / 3, cy - r, cx - r * 2 / 3, cy + r, ink);
+    } else {
+      // 2x2 grid glyph: "all layouts".
+      int q = r * 3 / 4, sp = max(2, r / 4);
+      lcd.fillRect(cx - q - sp, cy - q - sp, q, q, ink);
+      lcd.fillRect(cx + sp, cy - q - sp, q, q, ink);
+      lcd.fillRect(cx - q - sp, cy + sp, q, q, ink);
+      lcd.fillRect(cx + sp, cy + sp, q, q, ink);
+    }
+  }
+}
+
+static void drawPage() {
+  lcd.startWrite();
+  drawHeader();
+  for (int s = 0; s < perPage(); s++) drawKey(s, false);
+  lcd.endWrite();
 }
 
 static void drawAll() {
-  const Palette &p = pal();
   lcd.startWrite();
-  lcd.fillScreen(p.bg);
-  drawHeader();
-  for (int r = 1; r < rows; r++) lcd.drawFastHLine(0, headerH() + r * cellH(), lcd.width(), p.line);
-  for (int c = 1; c < cols; c++) lcd.drawFastVLine(c * cellW(), headerH(), lcd.height() - headerH(), p.line);
-  for (int i = 0; i < cols * rows && i < MAX_KEYS; i++) drawKey(i, false);
+  lcd.fillScreen(pal().bg);
+  drawPage();
+  drawNav(-1);
   lcd.endWrite();
 }
 
@@ -128,7 +270,7 @@ static void drawWaiting() {
   lcd.drawString("morphpad", 14, 14);
   lcd.setFont(smallFont());
   lcd.setTextColor(p.dim);
-  int y = big() ? 48 : 36, step = big() ? 22 : 14;
+  int y = big() ? 64 : 44, step = big() ? 24 : 14;
   lcd.drawString("waiting for host", 14, y);
   String w = "usb only";
   if (wifiUp)
@@ -137,6 +279,8 @@ static void drawWaiting() {
     w = "wifi joining " + prefs.getString("ssid", "");
   lcd.drawString(w, 14, y + step);
 }
+
+// ---- links ----------------------------------------------------------------
 
 static void startWifi() {
   String ssid = prefs.getString("ssid", "");
@@ -190,22 +334,33 @@ static void handleLine(const String &s, Stream &from) {
   if (!strcmp(t, "ping")) {
     from.print("{\"t\":\"pong\"}\n");
     if (changed && layoutId) drawHeader();
+  } else if (!strcmp(t, "icon")) {
+    storeIcon(doc["n"] | "", doc["w"] | 0, doc["h"] | 0, doc["d"] | "");
+  } else if (!strcmp(t, "iconclear")) {
+    clearIcons();
   } else if (!strcmp(t, "layout")) {
     layoutId = doc["id"] | 0;
-    cols = constrain((int)(doc["cols"] | 4), 1, 8);
-    rows = constrain((int)(doc["rows"] | 3), 1, 8);
+    cols = constrain((int)(doc["cols"] | 2), 1, 4);
+    rows = constrain((int)(doc["rows"] | 2), 1, 4);
     dark = strcmp(doc["theme"] | "dark", "light") != 0;
+    pinned = doc["pin"] | false;
+    menuOpen = doc["menu"] | false;
     strlcpy(layoutName, doc["name"] | "", sizeof(layoutName));
     JsonArray arr = doc["keys"].as<JsonArray>();
+    nKeys = min((int)arr.size(), MAX_KEYS);
     for (int i = 0; i < MAX_KEYS; i++) {
       Key &k = keys[i];
       k.used = false;
-      if (i >= (int)arr.size() || arr[i].isNull()) continue;
+      if (i >= nKeys || arr[i].isNull()) continue;
       strlcpy(k.label, arr[i]["l"] | "", sizeof(k.label));
       strlcpy(k.sub, arr[i]["s"] | "", sizeof(k.sub));
+      strlcpy(k.icon, arr[i]["ic"] | "", sizeof(k.icon));
       k.tone = arr[i]["c"] | 0;
+      k.hasBg = !arr[i]["bg"].isNull();
+      k.bg = arr[i]["bg"] | 0;
       k.used = k.label[0] != 0;
     }
+    page = 0;
     pressed = -1;
     drawAll();
   }
@@ -263,6 +418,10 @@ static void pollWifi() {
   if (client.connected()) pump(client, tcpLine);
 }
 
+// ---- touch ----------------------------------------------------------------
+
+static int navBtn = -1;
+
 static void pollTouch() {
   if (!hostUp || !layoutId) return;
   int32_t tx = 0, ty = 0;
@@ -270,24 +429,39 @@ static void pollTouch() {
   uint32_t now = millis();
   if (touching) {
     lastTouchMs = now;
-    if (pressed >= 0 || ty < headerH()) return;
+    if (pressed != -1 || ty < headerH()) return;
+    if (ty >= lcd.height() - navH()) {
+      navBtn = constrain((int)(tx / (lcd.width() / 3)), 0, 2);
+      pressed = -2;
+      drawNav(navBtn);
+      if (navBtn == 1) {
+        host->printf("{\"t\":\"menu\",\"id\":%d}\n", layoutId);
+      } else if (pages() > 1) {
+        page = (page + (navBtn == 0 ? pages() - 1 : 1)) % pages();
+        drawPage();
+      }
+      return;
+    }
     int c = tx / cellW(), r = (ty - headerH()) / cellH();
     if (c < 0 || c >= cols || r < 0 || r >= rows) return;
-    int i = r * cols + c;
-    if (i >= MAX_KEYS || !keys[i].used) return;
-    pressed = i;
+    int slot = r * cols + c, i = page * perPage() + slot;
+    if (i >= nKeys || !keys[i].used) return;
+    pressed = slot;
     host->printf("{\"t\":\"press\",\"i\":%d,\"id\":%d}\n", i, layoutId);
-    drawKey(i, true);
-  } else if (pressed >= 0 && now - lastTouchMs > 60) {
+    drawKey(slot, true);
+  } else if (pressed != -1 && now - lastTouchMs > 60) {
     // 60ms of no contact before release, resistive panels flicker.
-    drawKey(pressed, false);
+    if (pressed == -2)
+      drawNav(-1);
+    else
+      drawKey(pressed, false);
     pressed = -1;
   }
 }
 
 void setup() {
-  Serial.setRxBufferSize(8192); // a full layout is one line, the default 256 bytes would truncate it
-  Serial.begin(115200);
+  Serial.setRxBufferSize(16384); // layouts and icons arrive as long single lines
+  Serial.begin(BAUD);
   prefs.begin("morphpad", false);
   lcd.init();
   lcd.setRotation(PAD_ROTATION);

@@ -67,3 +67,48 @@ func TestBadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestAll(t *testing.T) {
+	raw, _ := os.ReadFile("morphpad.json")
+	c, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := c.All()
+	if len(all) != 4 || all[3].Name != "Terminal / ssh" {
+		t.Fatalf("unexpected menu: %+v", all)
+	}
+	if c.Cols*c.Rows != 4 {
+		t.Fatalf("shipped config should be four keys per page")
+	}
+}
+
+func TestIcons(t *testing.T) {
+	raw, _ := os.ReadFile("morphpad.json")
+	c, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newIconStore("icons")
+	check := func(keys []*Key) {
+		for _, k := range keys {
+			if k == nil {
+				continue
+			}
+			if k.Icon == "" {
+				t.Errorf("key %q has no icon", k.Label)
+			} else if st.message(k.Icon, 40) == nil {
+				t.Errorf("key %q: icon %q missing from icons/", k.Label, k.Icon)
+			}
+		}
+	}
+	for _, r := range c.All() {
+		check(r.Keys)
+		if st.message(r.Icon, 40) == nil {
+			t.Errorf("layout %q: menu icon %q missing", r.Name, r.Icon)
+		}
+	}
+	if st.message("crosshair", 40) == nil {
+		t.Error("crosshair icon missing")
+	}
+}

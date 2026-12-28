@@ -8,19 +8,23 @@ import (
 	"log"
 	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-// Wire protocol: newline delimited JSON, 115200 8N1 on serial.
+// Wire protocol: newline delimited JSON, 230400 8N1 on serial.
 //
 //	host -> pad  {"t":"layout","id":7,"name":"Terminal / vim","cols":4,"rows":3,
 //	              "theme":"dark","keys":[{"l":"save","s":":w","c":1},null,...]}
+//	host -> pad  {"t":"icon","n":"git-branch","w":40,"h":40,"d":"<base64 1-bit mask>"}
+//	host -> pad  {"t":"iconclear"}
 //	host -> pad  {"t":"ping"}
 //	pad  -> host {"t":"hello","w":320,"h":240,"fw":"0.1.0"}
-//	pad  -> host {"t":"press","i":3,"id":7}
+//	pad  -> host {"t":"press","i":3,"id":7}     (i counts across pages)
+//	pad  -> host {"t":"menu","id":7}            (menu button)
 //	pad  -> host {"t":"pong"}
 //	host -> pad  {"t":"wifi","ssid":"..","pass":".."}   (USB only, stored on the pad)
 //	pad  -> host {"t":"wifi","state":"up","ip":"192.168.1.40"}
@@ -33,12 +37,15 @@ type padMsg struct {
 	FW    string `json:"fw"`
 	State string `json:"state"`
 	IP    string `json:"ip"`
+	Ic    int    `json:"ic"` // icon size in pixels the pad wants
 }
 
 type wireKey struct {
-	L string `json:"l"`
-	S string `json:"s,omitempty"`
-	C int    `json:"c,omitempty"`
+	L  string `json:"l"`
+	S  string `json:"s,omitempty"`
+	C  int    `json:"c,omitempty"`
+	Ic string `json:"ic,omitempty"` // icon name, sent beforehand in an icon message
+	Bg *int   `json:"bg,omitempty"` // 0xRRGGBB tile fill
 }
 
 type wireLayout struct {
@@ -49,18 +56,31 @@ type wireLayout struct {
 	Rows  int        `json:"rows"`
 	Theme string     `json:"theme"`
 	Keys  []*wireKey `json:"keys"`
+	Pin   bool       `json:"pin,omitempty"`  // a layout is pinned, focus changes are ignored
+	Menu  bool       `json:"menu,omitempty"` // this is the layout picker
 }
 
 var tones = map[string]int{"": 0, "accent": 1, "warn": 2, "dim": 3}
 
-func encodeLayout(c *Config, r Resolved, id int) []byte {
-	w := wireLayout{T: "layout", ID: id, Name: r.Name, Cols: c.Cols, Rows: c.Rows, Theme: c.Theme}
+// encodeLayout sends every key of the layout. cols x rows is the size of one
+// page; the pad pages through the rest itself with its back/forward buttons.
+func encodeLayout(c *Config, r Resolved, id int, pin, menu bool, haveIcon map[string]bool) []byte {
+	w := wireLayout{T: "layout", ID: id, Name: r.Name, Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Pin: pin, Menu: menu}
 	for _, k := range r.Keys {
 		if k == nil || k.Label == "" {
 			w.Keys = append(w.Keys, nil)
 			continue
 		}
-		w.Keys = append(w.Keys, &wireKey{L: k.Label, S: k.Sub, C: tones[k.Tone]})
+		wk := &wireKey{L: k.Label, S: k.Sub, C: tones[k.Tone]}
+		if haveIcon[k.Icon] {
+			wk.Ic = k.Icon
+		}
+		if k.Color != "" {
+			v, _ := strconv.ParseInt(k.Color[1:], 16, 32)
+			bg := int(v)
+			wk.Bg = &bg
+		}
+		w.Keys = append(w.Keys, wk)
 	}
 	b, _ := json.Marshal(w)
 	return b
@@ -101,7 +121,7 @@ func (l *Link) dial() (io.ReadWriteCloser, string, error) {
 				p, err = findPort()
 			}
 			if err == nil {
-				c, err = openSerial(p, 115200)
+				c, err = openSerial(p, 230400)
 			}
 		}
 		if err == nil {
