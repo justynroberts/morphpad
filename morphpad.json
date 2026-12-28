@@ -1,0 +1,90 @@
+{
+  // auto finds the first USB serial device. Or "/dev/cu.usbserial-110", or "tcp:127.0.0.1:7791" for the simulator.
+  "port": "auto",
+  "theme": "dark",        // dark | light
+  "cols": 4,
+  "rows": 3,
+  "poll_ms": 200,
+
+  // Keys fill the grid left to right, top to bottom. Use null to leave a gap.
+  // "do" is one step or a list of steps: keys, type, shell, shortcut, applescript, wait (ms).
+  // tone: accent | warn | dim
+
+  "default": {
+    "name": "Desktop",
+    "keys": [
+      { "label": "term",    "sub": "open",      "tone": "accent", "do": { "shell": "open -a Terminal" } },
+      { "label": "mission", "sub": "ctrl+up",   "do": { "keys": "ctrl+up" } },
+      { "label": "spot",    "sub": "cmd+space", "do": { "keys": "cmd+space" } },
+      { "label": "shot",    "sub": "region",    "do": { "keys": "cmd+shift+4" } },
+      null, null, null,
+      { "label": "lock",    "sub": "screen",    "tone": "warn", "do": { "keys": "ctrl+cmd+q" } }
+    ]
+  },
+
+  "apps": [
+    {
+      "bundle": "com.apple.Terminal",
+      "name": "Terminal",
+      "keys": [
+        { "label": "clear",  "sub": "cmd+k",   "do": { "keys": "cmd+k" } },
+        { "label": "tab",    "sub": "new",     "do": { "keys": "cmd+t" } },
+        { "label": "split",  "sub": "pane",    "do": { "keys": "cmd+d" } },
+        { "label": "close",  "sub": "cmd+w",   "tone": "warn", "do": { "keys": "cmd+w" } },
+
+        { "label": "status", "sub": "git",     "tone": "accent", "do": { "type": "git status -sb\n" } },
+        { "label": "diff",   "sub": "git",     "do": { "type": "git diff\n" } },
+        { "label": "pull",   "sub": "rebase",  "do": { "type": "git pull --rebase\n" } },
+        { "label": "log",    "sub": "last 15", "do": { "type": "git log --oneline -15\n" } },
+
+        { "label": "stop",   "sub": "ctrl+c",  "tone": "warn", "do": { "keys": "ctrl+c" } },
+        { "label": "search", "sub": "history", "do": { "keys": "ctrl+r" } },
+        { "label": "prev",   "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+[" } },
+        { "label": "next",   "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } }
+      ],
+      "contexts": [
+        {
+          // Terminal puts the active process name in the window title, which is what these match on.
+          "title": "\\b(nvim|vim|vi)\\b",
+          "name": "vim",
+          "keys": [
+            { "label": "save",   "sub": ":w",     "tone": "accent", "do": [ { "keys": "escape" }, { "type": ":w\n" } ] },
+            { "label": "save+q", "sub": ":wq",    "do": [ { "keys": "escape" }, { "type": ":wq\n" } ] },
+            { "label": "quit",   "sub": ":q",     "do": [ { "keys": "escape" }, { "type": ":q\n" } ] },
+            { "label": "bail",   "sub": ":q!",    "tone": "warn", "do": [ { "keys": "escape" }, { "type": ":q!\n" } ] },
+
+            { "label": "undo",   "sub": "u",      "do": [ { "keys": "escape" }, { "type": "u" } ] },
+            { "label": "redo",   "sub": "ctrl+r", "do": [ { "keys": "escape" }, { "keys": "ctrl+r" } ] },
+            { "label": "find",   "sub": "/",      "do": [ { "keys": "escape" }, { "type": "/" } ] },
+            { "label": "vsplit", "sub": ":vsp",   "do": [ { "keys": "escape" }, { "type": ":vsp\n" } ] },
+
+            { "label": "top",    "sub": "gg",     "tone": "dim", "do": [ { "keys": "escape" }, { "type": "gg" } ] },
+            { "label": "bottom", "sub": "G",      "tone": "dim", "do": [ { "keys": "escape" }, { "type": "G" } ] },
+            { "label": "buf -",  "sub": ":bp",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bp\n" } ] },
+            { "label": "buf +",  "sub": ":bn",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bn\n" } ] }
+          ]
+        },
+        {
+          "title": "\\bssh\\b",
+          "name": "ssh",
+          "keys": [
+            { "label": "REMOTE", "sub": "uptime", "tone": "accent", "do": { "type": "hostname; uptime\n" } },
+            { "label": "disk",   "sub": "df -h",  "do": { "type": "df -h\n" } },
+            { "label": "mem",    "sub": "free",   "do": { "type": "free -h\n" } },
+            { "label": "procs",  "sub": "top 15", "do": { "type": "ps aux --sort=-%cpu | head -15\n" } },
+
+            { "label": "errors", "sub": "journal", "do": { "type": "journalctl -p err -n 40 --no-pager\n" } },
+            { "label": "failed", "sub": "systemd", "do": { "type": "systemctl --failed\n" } },
+            { "label": "ports",  "sub": "ss -tlnp", "do": { "type": "ss -tlnp\n" } },
+            { "label": "docker", "sub": "ps",      "do": { "type": "docker ps\n" } },
+
+            { "label": "stop",   "sub": "ctrl+c", "tone": "warn", "do": { "keys": "ctrl+c" } },
+            { "label": "clear",  "sub": "cmd+k",  "do": { "keys": "cmd+k" } },
+            null,
+            { "label": "exit",   "sub": "logout", "tone": "warn", "do": { "type": "exit\n" } }
+          ]
+        }
+      ]
+    }
+  ]
+}
