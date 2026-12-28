@@ -190,6 +190,7 @@ type App struct {
 // that ships as a desktop app and a site, one window of an app (bundle plus
 // title), or a folder (none of those).
 type fileLayout struct {
+	Default bool `json:"default,omitempty"` // this file is the fallback layout
 	App
 	URL   string `json:"url,omitempty"`
 	Title string `json:"title,omitempty"`
@@ -217,6 +218,7 @@ type Config struct {
 	Layouts    []NamedLayout `json:"layouts"`
 	Apps       []App         `json:"apps"`
 	dir        string
+	path       string
 	usesURL    bool
 }
 
@@ -325,7 +327,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.dir = filepath.Dir(path)
+	c.dir, c.path = filepath.Dir(path), path
 	if !filepath.IsAbs(c.Icons) {
 		c.Icons = filepath.Join(c.dir, c.Icons)
 	}
@@ -345,6 +347,10 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if fl.Name == "" {
 			fl.Name = strings.TrimSuffix(filepath.Base(f), ".json")
+		}
+		if fl.Default {
+			c.Default.Name, c.Default.Icon, c.Default.Keys = fl.Name, fl.Icon, fl.Keys
+			continue
 		}
 		native := fl.Bundle != "" || len(fl.Bundles) > 0
 		var allBrowsers []string

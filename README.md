@@ -37,6 +37,27 @@ Add `-dry-run` to the daemon to log actions instead of firing them.
 Each app gets its own small file in `layouts/`. The main `morphpad.json` only
 holds settings and the default layout. Save any of them and the pad updates.
 
+### The editor
+
+While the daemon runs, open **http://127.0.0.1:7792** in a browser.
+
+The layout is drawn the way the pad draws it, one screen per page, side by
+side. Click a tile to edit its label, hint, icon, fill and what it does when
+tapped or held. Drag tiles to reorder them, or across pages. Shortcuts are
+recorded by pressing them. **New layout** can start from whichever app is in
+front. Save, and the pad has it within a second.
+
+- Every save goes through the same checks as a hand edit. A layout the daemon
+  couldn't run is refused with the reason, and the file is left as it was.
+- Saving rewrites the file, so comments in it are dropped.
+- Simple steps edit as one line. `if`, `repeat` and `wait_for` steps, and a
+  tile's `live` block, show as JSON or are kept as they are.
+- The editor is only served on this machine, and only answers a browser page
+  it served itself, so a web page elsewhere can't write macros into it.
+
+The editor is a small React app in `editor/`. Its build is committed and
+embedded in the binary; `make editor` rebuilds it if you change it.
+
 ### Learn mode
 
 **From the pad:** tap menu, then **learn**. The pad switches to a learning
@@ -119,7 +140,9 @@ live key:
     curl -d passing http://127.0.0.1:7792/set/build-status
 
 So a test runner, a deploy script or an app you're building can light up its
-own tile. The API listens on localhost only. It can set display values, switch
+own tile. The API listens on localhost only by default. Bind it wider with `"api"`
+and callers have to send the pairing token as `X-Morphpad-Token`; the editor is
+never served off-machine. It can set display values, switch
 layout (`POST /goto/<name>`) and report state (`GET /state`); it can't run
 macros. Set `"api": "off"` to disable it.
 
@@ -167,6 +190,21 @@ While a macro runs, its tile shows where it is (`2/5 thinking`). If a step
 fails the tile says "failed" for three seconds and the reason is in the log.
 Macros run one at a time, in the order you pressed them.
 
+**Cancelling:** tap the tile again while its macro is running (it shows
+progress in its hint line) and the macro stops, including a shell command or a
+model call in flight. A second tap inside the first second queues another run
+instead, so repeat-press keys like volume still work.
+
+**Triggers** run a macro without a tap. They live in `morphpad.json`:
+
+| `on` | Fires |
+|---|---|
+| `every` | every `every` seconds |
+| `layout` | when focus brings the layout called `name` up |
+| `value` | when the pushed value `name` starts matching `matches`. The value is `{{value}}` |
+| `unlock` | when the Mac is unlocked or the display wakes |
+| `start` | when the daemon starts |
+
 **AI providers** live in the `ai` block of `morphpad.json`. A provider is a
 command that takes the prompt (`claude -p` is built in, and it uses whatever
 login the CLI already has) or an OpenAI-compatible chat endpoint, which covers
@@ -209,6 +247,13 @@ Things that bite:
 Treat the app shortcuts in these as a starting point. Apps move their
 shortcuts around between versions; learn mode reads the real ones.
 
+## Lock, sleep and the screen
+
+When the Mac locks or its display sleeps, the pad's screen goes off and presses
+are ignored until you're back. `brightness` (10 to 255) and `dim_after` set the
+backlight. `"swipe": true` lets you swipe across the tiles to change page; the
+cost is that keys then fire when you lift your finger instead of on touch-down.
+
 ## Permissions
 
 The daemon needs Accessibility (System Settings > Privacy & Security >
@@ -244,13 +289,17 @@ The credentials go straight to the pad's flash, not into the config file. Then
 set `"port": "auto,tcp:morphpad.local:7791"`: USB when it's plugged into the
 Mac, WiFi otherwise. `./morphpad wifi -forget` goes back to USB only.
 
+Provisioning also pairs the pad: a random token is stored in your Keychain and
+handed to the pad over the cable. From then on, over WiFi, each side has to
+prove it holds the token before the other will listen, without the token
+crossing the network. A stranger on the LAN can no longer drive the pad or pose
+as it. This is authentication, not encryption: tile labels still travel in the
+clear. A pad flashed before v0.8 needs `morphpad wifi` run again.
+
 Things that bite:
 
 - 2.4GHz only, and the Mac and pad have to see each other. Guest networks,
   client isolation and some VPNs block that.
-- The link is unauthenticated. The pad can only ever send a key index, so the
-  worst a stranger on your LAN can do is press one of your own keys. Fine at
-  home, think twice on a shared network.
 - On the Guition, WiFi activity can make the RGB panel jitter. If it does,
   drop `freq_write` in `board.hpp` to 10-12MHz.
 - It still needs power. A USB power bank or wall plug is the easy answer.
@@ -347,7 +396,8 @@ Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.7. The macro engine (variables, branching, loops, capture, pad questions,
+v0.8. The editor is tested (component tests, an axe pass, and by hand in a
+browser against a running daemon). The macro engine (variables, branching, loops, capture, pad questions,
 progress, AI providers) is tested with fakes for the keyboard and clipboard. The daemon, config, protocol, TCP transport, icons, live keys, folders,
 hot reload, push API, hold, confirm, the layout tooling and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
@@ -356,5 +406,5 @@ keys (`osascript`, `pmset`, `scripts/*.sh`) have not been run yet. Learn mode's
 logic (naming, menu parsing, file merging) is tested; its macOS half, the
 keyboard watcher and menu bar reader in `learn_darwin.go`, has not been compiled.
 
-Next: a visual layout editor, live Ableton state (tempo, transport, track),
-swipe gestures, BLE transport.
+Next: live Ableton state (tempo, transport, track), editing live values and
+contexts in the editor, a case, BLE transport.

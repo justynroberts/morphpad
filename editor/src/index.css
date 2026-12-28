@@ -1,0 +1,83 @@
+@import "@fontsource-variable/familjen-grotesk";
+@import "@fontsource/martian-mono/400.css";
+@import "@fontsource/martian-mono/600.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Metric-matched fallback so text doesn't jump when the face loads. */
+@font-face {
+  font-family: "Familjen Grotesk Fallback";
+  src: local("Helvetica Neue"), local("Arial");
+  size-adjust: 96%;
+  ascent-override: 96%;
+  descent-override: 26%;
+}
+
+/* Light: paper-fog surfaces, ink-slate text, one cobalt accent. */
+:root {
+  color-scheme: light;
+  --color-bg: oklch(0.962 0.006 250);
+  --color-surface: oklch(0.992 0.003 250);
+  --color-raised: oklch(0.935 0.008 250);
+  --color-text: oklch(0.25 0.022 256);
+  --color-muted: oklch(0.47 0.022 256);
+  --color-line: oklch(0.86 0.012 250);
+  --color-accent: oklch(0.5 0.19 262);
+  --color-accent-text: oklch(0.985 0.008 262);
+  --color-accent-soft: oklch(0.92 0.045 262);
+  --color-danger: oklch(0.5 0.19 27);
+}
+
+/* Dark is its own design: elevation by lightness steps, a calmer accent, text a touch heavier. */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: oklch(0.185 0.012 256);
+  --color-surface: oklch(0.225 0.014 256);
+  --color-raised: oklch(0.275 0.016 256);
+  --color-text: oklch(0.93 0.008 250);
+  --color-muted: oklch(0.72 0.018 250);
+  --color-line: oklch(0.36 0.016 256);
+  --color-accent: oklch(0.74 0.13 262);
+  --color-accent-text: oklch(0.17 0.03 262);
+  --color-accent-soft: oklch(0.32 0.06 262);
+  --color-danger: oklch(0.74 0.14 27);
+}
+
+/* The pad's own palette, matching the firmware. It follows the pad's theme setting, not the editor's. */
+[data-pad="dark"] {
+  --pad-bg: #0b0c0f; --pad-line: #2a2e36; --pad-text: #e6e8ec; --pad-dim: #7d838f; --pad-tile: #1e222a; --pad-tile-dim: #14171c;
+  --pad-accent: #ffb000; --pad-on-accent: #0b0c0f; --pad-warn: #d63b2f; --pad-on-warn: #ffffff;
+}
+[data-pad="light"] {
+  --pad-bg: #f3f1ea; --pad-line: #c9c5ba; --pad-text: #15161a; --pad-dim: #6b6f78; --pad-tile: #dfdbd0; --pad-tile-dim: #e9e6dd;
+  --pad-accent: #b85c00; --pad-on-accent: #ffffff; --pad-warn: #c22b1f; --pad-on-warn: #ffffff;
+}
+
+html { font-family: "Familjen Grotesk Variable", "Familjen Grotesk Fallback", sans-serif; font-size: 16px; }
+body { background: var(--color-bg); color: var(--color-text); font-size: 0.9375rem; line-height: 1.45; min-height: 100dvh; }
+[data-theme="dark"] body { font-weight: 450; }
+::selection { background: var(--color-accent); color: var(--color-accent-text); }
+* { scrollbar-color: var(--color-line) transparent; caret-color: var(--color-accent); }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+h1, h2, h3 { text-wrap: balance; }
+
+@layer components {
+  .field { @apply w-full min-w-0 rounded-sm border border-line bg-surface px-2.5 py-1.5 text-sm text-text placeholder:text-muted disabled:opacity-50; transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .field:hover:not(:disabled) { border-color: var(--color-muted); }
+  .label { @apply mb-1 block text-xs font-semibold text-muted; }
+  .btn { @apply inline-flex min-h-[2.25rem] items-center justify-center gap-1.5 rounded-sm border border-line bg-surface px-3 text-sm font-semibold text-text disabled:opacity-50; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn-primary { @apply border-accent bg-accent text-accent-text; }
+  .btn-quiet { @apply border-transparent bg-transparent text-muted; }
+  @media (hover: hover) and (pointer: fine) {
+    .btn:hover:not(:disabled):not(.btn-primary) { background: var(--color-raised); color: var(--color-text); }
+  }
+}
+
+/* A pad icon is a one-colour mask, tinted with the tile's ink, exactly as the firmware draws it. */
+.pad-icon { background-color: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}

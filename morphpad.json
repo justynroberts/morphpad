@@ -3,14 +3,26 @@
   // Wireless: "tcp:morphpad.local:7791". Both, USB preferred: "auto,tcp:morphpad.local:7791".
   "port": "auto",
   "theme": "dark",        // dark | light
+  "brightness": 200,      // backlight, 10 to 255
   "dim_after": 120,       // seconds without a touch before the pad dims, 0 = never
+  "swipe": false,         // true: swipe across the tiles to change page. Keys then fire on release, not touch-down
 
   // Four big keys per page. A layout can hold up to 32 keys; the rest spill onto
-  // further pages, reached with the pad's back/forward buttons. Put the ones you
-  // hit most first. The pad's menu button lists every layout so you can pin one.
+  // further pages, reached with the pad's back/forward buttons.
   "cols": 2,
   "rows": 2,
   "poll_ms": 200,
+
+  // Layouts live in layouts/, one file each, and are reloaded when saved.
+  // Edit them in the browser at http://127.0.0.1:7792 while the daemon runs, teach them with
+  // menu > learn on the pad, or write them by hand: the README has the full reference.
+
+  // Macros that run without a tap. on: every (seconds), layout (name), value (pushed value
+  // name, optional matches), unlock, start. A value trigger gets what set it off as {{value}}.
+  "triggers": [
+    // { "on": "value", "name": "build-status", "matches": "fail", "do": [ { "notify": "Build is {{value}}" } ] },
+    // { "on": "layout", "name": "Ableton", "do": [ { "shell": "sh scripts/media.sh playpause" } ] }
+  ],
 
   // Models for "ai" steps in macros. A provider is a command that takes the prompt, or an
   // OpenAI-compatible chat endpoint. Steps use "default" unless they say "with".
@@ -23,69 +35,5 @@
       "openai": { "url": "https://api.openai.com/v1/chat/completions", "model": "", "key": "{{secret.OPENAI_API_KEY}}" },
       "ollama": { "url": "http://127.0.0.1:11434/v1/chat/completions", "model": "" }
     }
-  },
-
-  // Layouts for apps and folders live in layouts/, one file each. This file holds the
-  // settings and the default layout. Everything is reloaded when you save; a typo is
-  // logged and the old config stays.
-  //
-  // Start a layout:  morphpad new "My App"      (or -url localhost:5173 for a web app)
-  // Teach it:        morphpad learn             (press shortcuts, it names and files them)
-  //
-  // A key:   label, sub (small hint), icon (PNG name from icons/), tone (accent | warn | dim)
-  //          or color ("#1F6FEB"), and do.
-  // do:      one step or a list. keys, type, shell, open (app), url, shortcut, applescript,
-  //          wait (ms), goto (another layout's name, or "auto").
-  //          Macros can also branch, loop, ask you a question on the pad, wait for a window,
-  //          call a model and use {{variables}}: see "Macros" in the README.
-  // hold:    same shape as do, runs on a long press. confirm: true asks for a second tap.
-  // live:    makes the key dynamic. "shell" (or "builtin": "clock") is polled every "every"
-  //          seconds while the key is on the pad. One line of output fills sub, two lines
-  //          fill label and sub. "states" restyle the tile when "match" (a regex over the
-  //          whole output) hits: label, sub, icon, tone, color. After any press the live
-  //          keys refresh straight away, which is what makes toggles feel like toggles.
-  //          Shell commands run from this file's folder, so scripts/ resolves.
-  //          "push": "name" instead of shell: the value is set from outside, by your own
-  //          apps or scripts:  morphpad set name value   or   curl -d value localhost:7792/set/name
-
-  "default": {
-    "name": "Desktop",
-    "keys": [
-      { "label": "clock", "icon": "clock", "do": { "open": "Calendar" },
-        "live": { "builtin": "clock", "every": 10 } },
-
-      { "label": "music", "icon": "music-notes", "do": { "shell": "sh scripts/media.sh playpause" },
-        "live": { "shell": "sh scripts/media.sh status", "every": 3, "states": [
-          { "match": "playing$", "icon": "pause", "tone": "accent" },
-          { "match": "paused$",  "icon": "play" },
-          { "match": "stopped$", "icon": "music-notes", "tone": "dim" } ] } },
-
-      { "label": "sound", "icon": "speaker-high",
-        "do": { "applescript": "set volume output muted (not (output muted of (get volume settings)))" },
-        "live": { "shell": "osascript -e 'output muted of (get volume settings)'", "every": 4, "states": [
-          { "match": "true",  "label": "muted", "sub": "tap to unmute", "icon": "speaker-x", "tone": "warn" },
-          { "match": "false", "label": "sound", "sub": "tap to mute" } ] } },
-
-      { "label": "mic", "icon": "microphone",
-        "do": { "applescript": "if input volume of (get volume settings) is 0 then\nset volume input volume 75\nelse\nset volume input volume 0\nend if" },
-        "live": { "shell": "osascript -e 'input volume of (get volume settings)'", "every": 4, "states": [
-          { "match": "^0$", "label": "mic off", "sub": "tap to unmute", "icon": "microphone-slash", "tone": "warn" },
-          { "match": ".",   "label": "mic on",  "sub": "tap to mute", "color": "#2DA44E" } ] } },
-
-      { "label": "next", "sub": "hold: previous", "icon": "skip-forward", "do": { "shell": "sh scripts/media.sh next" },
-        "hold": { "shell": "sh scripts/media.sh previous" } },
-      { "label": "vol -", "icon": "speaker-low",
-        "do": { "applescript": "set volume output volume ((output volume of (get volume settings)) - 10)" },
-        "live": { "shell": "echo \"$(osascript -e 'output volume of (get volume settings)')%\"", "every": 4 } },
-      { "label": "vol +", "icon": "speaker-high",
-        "do": { "applescript": "set volume output volume ((output volume of (get volume settings)) + 10)" },
-        "live": { "shell": "echo \"$(osascript -e 'output volume of (get volume settings)')%\"", "every": 4 } },
-      { "label": "system", "sub": "folder", "icon": "gauge", "color": "#1F6FEB", "do": { "goto": "System" } },
-
-      { "label": "terminal", "sub": "open", "icon": "terminal-window", "do": { "open": "Terminal" } },
-      { "label": "ai tools", "sub": "folder", "icon": "magic-wand", "color": "#8250DF", "do": { "goto": "AI" } },
-      { "label": "shot",     "sub": "region", "icon": "camera", "do": { "keys": "cmd+shift+4" } },
-      { "label": "lock",     "sub": "screen", "icon": "lock", "tone": "warn", "confirm": true, "do": { "keys": "ctrl+cmd+q" } }
-    ]
   }
 }

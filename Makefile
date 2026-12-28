@@ -22,4 +22,9 @@ flash-cyd:
 flash-guition:
 	cd firmware && pio run -e guition4848s040 -t upload
 
-.PHONY: build test run run-sim sim flash-cyd flash-guition
+# Rebuild the web editor. Its output (editor/dist) is committed and embedded in
+# the binary, so plain `make build` never needs Node.
+editor:
+	cd editor && npm install && npm test && npm run build
+
+.PHONY: build test run run-sim sim flash-cyd flash-guition editor

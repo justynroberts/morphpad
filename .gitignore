@@ -3,3 +3,4 @@
 .pio/
 .DS_Store
 .morphpad-token
+editor/node_modules/

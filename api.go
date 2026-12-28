@@ -72,7 +72,10 @@ func serveAPI(s *state, r *Runner, addr string) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(out)
 	}))
-	log.Printf("api: http://%s", addr)
+	if open {
+		mountEditor(mux, s) // the editor writes macros, so it never leaves loopback
+	}
+	log.Printf("api and editor: http://%s", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Printf("api: %v (tiles fed by push won't update)", err)
 	}
