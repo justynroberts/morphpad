@@ -9,6 +9,11 @@ underneath. Layouts with more than four keys spill onto further pages. The menu
 button lists every layout so you can pin one and stop it following focus; pick
 `auto` in the menu to go back.
 
+Tiles can be live. A key with a `live` block shows real state (the time, the
+track that's playing, the git branch of your front Terminal tab, battery, mute)
+and restyles itself when that state changes, so a mute key turns red when
+you're muted. Only the layout on screen is polled.
+
 The pad is deliberately dumb. It draws what it's told and reports touches. All
 the logic, layouts and macros live in one config file on the Mac, so changing a
 layout never means reflashing.
@@ -83,6 +88,8 @@ Things that bite:
 | `theme` | `dark` or `light` |
 | `cols`, `rows` | keys per page, 2x2 by default. Up to 32 keys per layout, paged |
 | `icons_dir` | folder of icon PNGs, `icons` next to the config by default |
+| `dim_after` | seconds idle before the pad dims, 0 for never |
+| `layouts` | folders: named layouts reached with `goto` or the menu |
 | `default` | layout for any app without its own |
 | `apps[].bundle` | bundle id, e.g. `com.apple.Terminal` (`osascript -e 'id of app "Terminal"'`) |
 | `apps[].contexts[].title` | regex on the window title, first match wins, case insensitive |
@@ -100,9 +107,54 @@ flips to black or white to suit). Then `do`, which is one step or a list:
 | `applescript` | `"tell application \"Music\" to playpause"` |
 | `wait` | `250` (ms) |
 
+### Live keys
+
+```jsonc
+{ "label": "sound", "icon": "speaker-high",
+  "do": { "applescript": "set volume output muted (not (output muted of (get volume settings)))" },
+  "live": { "shell": "osascript -e 'output muted of (get volume settings)'", "every": 4, "states": [
+    { "match": "true",  "label": "muted", "icon": "speaker-x", "tone": "warn" },
+    { "match": "false", "label": "sound" } ] } }
+```
+
+| Field | Meaning |
+|---|---|
+| `shell` | command to poll, run with `/bin/sh` from the config's folder |
+| `builtin` | `clock`, no process spawned |
+| `every` | seconds between polls, default 5, minimum 0.5 |
+| `into` | where one line of output goes: `sub` (default) or `label` |
+| `states` | restyle rules, first `match` wins: `label`, `sub`, `icon`, `tone`, `color` |
+
+One line of output fills `sub`. Two lines fill `label` and `sub`. Any further
+lines are there for `states` to match on, which is how the scripts report
+things like `playing` or `dirty` without showing them. After every key press
+the visible live keys re-poll straight away, so toggles flip at once.
+
+Things that bite:
+
+- The pad's fonts are ASCII only. Accented track titles are folded (`é` to `e`),
+  anything else is dropped, and each field is cut at 19 characters.
+- Commands get 4 seconds, then they're killed and the tile shows its base text.
+- `scripts/term-git.sh` and `scripts/media.sh` talk to Terminal, Spotify and
+  Music through AppleScript. macOS asks for Automation permission the first time.
+- Polling `osascript` every few seconds is cheap but not free. If you care,
+  raise `every`.
+
+### Folders and other steps
+
+`layouts` holds layouts that aren't tied to an app. A key with
+`"do": { "goto": "System" }` opens one, and `{ "goto": "auto" }` goes back to
+following focus. They also show up in the menu.
+
+`"open": "Calendar"` launches an app and `"url": "https://..."` opens a link.
+
+The config is reloaded when you save it. A config that doesn't parse is logged
+and ignored. `dim_after` dims the backlight after that many seconds without a
+touch; the next touch only wakes it.
+
 ### Icons
 
-`icons/` holds 81 icons from the Phosphor fill set (MIT, licence in the folder)
+`icons/` holds 115 icons from the Phosphor fill set (MIT, licence in the folder)
 as 128px PNGs. To add one, drop any PNG with a transparent background in there
 and use its file name without `.png`. The daemon scales each icon to the size
 the pad asks for and sends it as a 1-bit mask, which the pad tints to match the
@@ -116,10 +168,11 @@ Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.3. The daemon, config, protocol, TCP transport, icons and simulator are tested on
+v0.4. The daemon, config, protocol, TCP transport, icons, live keys, folders,
+hot reload and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
-`serial_darwin.go`) and the firmware, WiFi included, have not been compiled or
-run yet.
+`serial_darwin.go`), the firmware and the macOS commands behind the shipped live
+keys (`osascript`, `pmset`, `scripts/*.sh`) have not been run yet.
 
-Next: config hot reload, launchd plist, idle dimming for battery use, swipe
-gestures, BLE transport, a config editor.
+Next: launchd plist, more app layouts, swipe gestures, long-press actions,
+BLE transport, a config editor.

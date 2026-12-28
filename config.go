@@ -18,6 +18,31 @@ type Step struct {
 	Shortcut    string `json:"shortcut,omitempty"`    // macOS Shortcuts name
 	AppleScript string `json:"applescript,omitempty"` // osascript -e
 	Wait        int    `json:"wait,omitempty"`        // milliseconds
+	Open        string `json:"open,omitempty"`        // app name, as in `open -a`
+	URL         string `json:"url,omitempty"`         // opened in the default browser
+	Goto        string `json:"goto,omitempty"`        // pin another layout by name, or "auto"
+}
+
+// Live makes a key dynamic. The command (or builtin) is polled while the key's
+// layout is on the pad. One line of output lands in "sub" (or "label" with
+// into), two lines become label and sub. States restyle the tile when their
+// regex matches the whole output, first match wins.
+type Live struct {
+	Shell   string      `json:"shell,omitempty"`
+	Builtin string      `json:"builtin,omitempty"` // clock
+	Every   float64     `json:"every,omitempty"`   // seconds, default 5
+	Into    string      `json:"into,omitempty"`    // sub (default) | label
+	States  []LiveState `json:"states,omitempty"`
+}
+
+type LiveState struct {
+	Match string `json:"match"`
+	Label string `json:"label,omitempty"`
+	Sub   string `json:"sub,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+	Tone  string `json:"tone,omitempty"`
+	Color string `json:"color,omitempty"`
+	re    *regexp.Regexp
 }
 
 // Steps accepts either a single step object or an array of them.
@@ -48,6 +73,15 @@ type Key struct {
 	Icon  string `json:"icon,omitempty"`  // file name in icons/ without .png
 	Color string `json:"color,omitempty"` // "#RRGGBB" tile fill, overrides tone
 	Do    Steps  `json:"do"`
+	Live  *Live  `json:"live,omitempty"`
+}
+
+// NamedLayout is a layout that isn't tied to an app: a folder you reach with
+// a goto step or from the menu.
+type NamedLayout struct {
+	Name string `json:"name"`
+	Icon string `json:"icon,omitempty"`
+	Keys []*Key `json:"keys"`
 }
 
 type Context struct {
@@ -66,12 +100,15 @@ type App struct {
 }
 
 type Config struct {
-	Port    string `json:"port"`  // auto, /dev/cu.xxx, or tcp:host:port
-	Theme   string `json:"theme"` // dark | light
-	Cols    int    `json:"cols"`  // keys per page = cols x rows
-	Rows    int    `json:"rows"`
-	PollMs  int    `json:"poll_ms"`
-	Icons   string `json:"icons_dir"` // relative to the config file
+	Port    string        `json:"port"`  // auto, /dev/cu.xxx, or tcp:host:port
+	Theme   string        `json:"theme"` // dark | light
+	Cols    int           `json:"cols"`  // keys per page = cols x rows
+	Rows    int           `json:"rows"`
+	PollMs  int           `json:"poll_ms"`
+	Icons   string        `json:"icons_dir"` // relative to the config file
+	Dim     int           `json:"dim_after"` // seconds without a touch before the pad dims, 0 = never
+	Layouts []NamedLayout `json:"layouts"`
+	dir     string
 	Default struct {
 		Name string `json:"name"`
 		Icon string `json:"icon,omitempty"`
@@ -154,6 +191,7 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.dir = filepath.Dir(path)
 	if !filepath.IsAbs(c.Icons) {
 		c.Icons = filepath.Join(filepath.Dir(path), c.Icons)
 	}
@@ -218,6 +256,35 @@ func ParseConfig(raw []byte) (*Config, error) {
 			}
 		}
 	}
+	for i := range c.Layouts {
+		l := &c.Layouts[i]
+		if l.Name == "" {
+			return nil, fmt.Errorf("config: layouts[%d] has no name", i)
+		}
+		if l.Icon == "" {
+			l.Icon = "folder"
+		}
+		if err := c.checkKeys(l.Name, l.Keys); err != nil {
+			return nil, err
+		}
+	}
+	// goto targets can only be checked once every layout name is known.
+	names := map[string]bool{"auto": true}
+	for _, r := range c.All() {
+		names[strings.ToLower(r.Name)] = true
+	}
+	for _, r := range c.All() {
+		for _, k := range r.Keys {
+			if k == nil {
+				continue
+			}
+			for _, st := range k.Do {
+				if st.Goto != "" && !names[strings.ToLower(st.Goto)] {
+					return nil, fmt.Errorf("config: %s key %q: goto %q is not a layout name", r.Name, k.Label, st.Goto)
+				}
+			}
+		}
+	}
 	return c, nil
 }
 
@@ -245,6 +312,9 @@ func (c *Config) checkKeys(where string, keys []*Key) error {
 				return fmt.Errorf("config: %s key %d (%s): %w", where, i, k.Label, err)
 			}
 		}
+		if err := k.Live.validate(); err != nil {
+			return fmt.Errorf("config: %s key %d (%s): live: %w", where, i, k.Label, err)
+		}
 	}
 	return nil
 }
@@ -271,6 +341,10 @@ func (c *Config) Resolve(bundle, title string) Resolved {
 // All lists every layout in the config, in menu order.
 func (c *Config) All() []Resolved {
 	out := []Resolved{{Sig: "default", Name: c.Default.Name, Icon: c.Default.Icon, Keys: c.Default.Keys}}
+	for i := range c.Layouts {
+		l := &c.Layouts[i]
+		out = append(out, Resolved{Sig: fmt.Sprintf("l%d", i), Name: l.Name, Icon: l.Icon, Keys: l.Keys})
+	}
 	for i := range c.Apps {
 		a := &c.Apps[i]
 		out = append(out, Resolved{Sig: fmt.Sprintf("a%d", i), Name: a.Name, Icon: a.Icon, Keys: a.Keys})
@@ -280,4 +354,49 @@ func (c *Config) All() []Resolved {
 		}
 	}
 	return out
+}
+
+func (l *Live) validate() error {
+	if l == nil {
+		return nil
+	}
+	if (l.Shell == "") == (l.Builtin == "") {
+		return fmt.Errorf("needs exactly one of shell or builtin")
+	}
+	if l.Builtin != "" && l.Builtin != "clock" {
+		return fmt.Errorf("unknown builtin %q", l.Builtin)
+	}
+	if l.Into != "" && l.Into != "sub" && l.Into != "label" {
+		return fmt.Errorf("into must be sub or label")
+	}
+	if l.Every == 0 {
+		l.Every = 5
+	}
+	if l.Every < 0.5 {
+		l.Every = 0.5
+	}
+	for i := range l.States {
+		st := &l.States[i]
+		pat := st.Match
+		if !strings.HasPrefix(pat, "(?") {
+			pat = "(?im)" + pat
+		}
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			return err
+		}
+		st.re = re
+		switch st.Tone {
+		case "", "accent", "warn", "dim":
+		default:
+			return fmt.Errorf("unknown tone %q", st.Tone)
+		}
+		if st.Icon != "" && !iconName.MatchString(st.Icon) {
+			return fmt.Errorf("bad icon name %q", st.Icon)
+		}
+		if st.Color != "" && !hexColor.MatchString(st.Color) {
+			return fmt.Errorf("bad color %q", st.Color)
+		}
+	}
+	return nil
 }

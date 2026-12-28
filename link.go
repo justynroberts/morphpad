@@ -19,6 +19,7 @@ import (
 //
 //	host -> pad  {"t":"layout","id":7,"name":"Terminal / vim","cols":4,"rows":3,
 //	              "theme":"dark","keys":[{"l":"save","s":":w","c":1},null,...]}
+//	host -> pad  {"t":"key","id":7,"i":3,"l":"main","s":"2 changed","c":1}   (one tile changed)
 //	host -> pad  {"t":"icon","n":"git-branch","w":40,"h":40,"d":"<base64 1-bit mask>"}
 //	host -> pad  {"t":"iconclear"}
 //	host -> pad  {"t":"ping"}
@@ -56,33 +57,51 @@ type wireLayout struct {
 	Rows  int        `json:"rows"`
 	Theme string     `json:"theme"`
 	Keys  []*wireKey `json:"keys"`
+	Dim   int        `json:"dim,omitempty"`  // seconds idle before the backlight dims
 	Pin   bool       `json:"pin,omitempty"`  // a layout is pinned, focus changes are ignored
 	Menu  bool       `json:"menu,omitempty"` // this is the layout picker
 }
 
 var tones = map[string]int{"": 0, "accent": 1, "warn": 2, "dim": 3}
 
+// wireKeyUpdate restyles one tile in place, for live keys.
+type wireKeyUpdate struct {
+	T  string `json:"t"`
+	ID int    `json:"id"`
+	I  int    `json:"i"`
+	wireKey
+}
+
+func toWire(k *Key, haveIcon map[string]bool) *wireKey {
+	wk := &wireKey{L: padText(k.Label), S: padText(k.Sub), C: tones[k.Tone]}
+	if haveIcon[k.Icon] {
+		wk.Ic = k.Icon
+	}
+	if k.Color != "" {
+		v, _ := strconv.ParseInt(k.Color[1:], 16, 32)
+		bg := int(v)
+		wk.Bg = &bg
+	}
+	return wk
+}
+
 // encodeLayout sends every key of the layout. cols x rows is the size of one
 // page; the pad pages through the rest itself with its back/forward buttons.
 func encodeLayout(c *Config, r Resolved, id int, pin, menu bool, haveIcon map[string]bool) []byte {
-	w := wireLayout{T: "layout", ID: id, Name: r.Name, Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Pin: pin, Menu: menu}
+	w := wireLayout{T: "layout", ID: id, Name: padText(r.Name), Cols: c.Cols, Rows: c.Rows, Theme: c.Theme, Dim: c.Dim, Pin: pin, Menu: menu}
 	for _, k := range r.Keys {
 		if k == nil || k.Label == "" {
 			w.Keys = append(w.Keys, nil)
 			continue
 		}
-		wk := &wireKey{L: k.Label, S: k.Sub, C: tones[k.Tone]}
-		if haveIcon[k.Icon] {
-			wk.Ic = k.Icon
-		}
-		if k.Color != "" {
-			v, _ := strconv.ParseInt(k.Color[1:], 16, 32)
-			bg := int(v)
-			wk.Bg = &bg
-		}
-		w.Keys = append(w.Keys, wk)
+		w.Keys = append(w.Keys, toWire(k, haveIcon))
 	}
 	b, _ := json.Marshal(w)
+	return b
+}
+
+func encodeKey(k *Key, id, i int, haveIcon map[string]bool) []byte {
+	b, _ := json.Marshal(wireKeyUpdate{T: "key", ID: id, I: i, wireKey: *toWire(k, haveIcon)})
 	return b
 }
 

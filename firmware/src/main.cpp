@@ -13,7 +13,7 @@
 #include <mbedtls/base64.h>
 #include "board.hpp"
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 #define MAX_KEYS 32
 #define MAX_ICONS 64
 #define HOST_TIMEOUT_MS 10000
@@ -53,7 +53,12 @@ static char layoutName[48];
 static int cols = 2, rows = 2, layoutId = 0, page = 0;
 static bool dark = true, hostUp = false, pinned = false, menuOpen = false;
 static uint32_t lastHostMs = 0, lastHelloMs = 0, lastTouchMs = 0;
-static int pressed = -1; // -1 none, >=0 tile slot on this page, -2 nav
+static int pressed = -1; // -1 none, >=0 tile slot on this page, -2 nav, -3 the touch that woke the screen
+static int dimAfterS = 0;
+static bool dimmed = false;
+static uint32_t lastActiveMs = 0;
+#define BRIGHT 200
+#define DIM 24
 
 static Preferences prefs;
 static WiFiServer server(TCP_PORT);
@@ -304,6 +309,16 @@ static void startWifi() {
   WiFi.setSleep(false);
 }
 
+static void fillKey(Key &k, JsonVariantConst v) {
+  strlcpy(k.label, v["l"] | "", sizeof(k.label));
+  strlcpy(k.sub, v["s"] | "", sizeof(k.sub));
+  strlcpy(k.icon, v["ic"] | "", sizeof(k.icon));
+  k.tone = v["c"] | 0;
+  k.hasBg = !v["bg"].isNull();
+  k.bg = v["bg"] | 0;
+  k.used = k.label[0] != 0;
+}
+
 static void handleLine(const String &s, Stream &from) {
   JsonDocument doc;
   if (deserializeJson(doc, s)) return;
@@ -338,6 +353,13 @@ static void handleLine(const String &s, Stream &from) {
     storeIcon(doc["n"] | "", doc["w"] | 0, doc["h"] | 0, doc["d"] | "");
   } else if (!strcmp(t, "iconclear")) {
     clearIcons();
+  } else if (!strcmp(t, "key")) {
+    // A live tile changed. Redraw it alone, and only if its page is showing.
+    int i = doc["i"] | -1;
+    if ((int)(doc["id"] | -1) != layoutId || i < 0 || i >= nKeys) return;
+    fillKey(keys[i], doc.as<JsonVariantConst>());
+    int slot = i - page * perPage();
+    if (slot >= 0 && slot < perPage()) drawKey(slot, pressed == slot);
   } else if (!strcmp(t, "layout")) {
     layoutId = doc["id"] | 0;
     cols = constrain((int)(doc["cols"] | 2), 1, 4);
@@ -345,6 +367,7 @@ static void handleLine(const String &s, Stream &from) {
     dark = strcmp(doc["theme"] | "dark", "light") != 0;
     pinned = doc["pin"] | false;
     menuOpen = doc["menu"] | false;
+    dimAfterS = doc["dim"] | 0;
     strlcpy(layoutName, doc["name"] | "", sizeof(layoutName));
     JsonArray arr = doc["keys"].as<JsonArray>();
     nKeys = min((int)arr.size(), MAX_KEYS);
@@ -352,13 +375,7 @@ static void handleLine(const String &s, Stream &from) {
       Key &k = keys[i];
       k.used = false;
       if (i >= nKeys || arr[i].isNull()) continue;
-      strlcpy(k.label, arr[i]["l"] | "", sizeof(k.label));
-      strlcpy(k.sub, arr[i]["s"] | "", sizeof(k.sub));
-      strlcpy(k.icon, arr[i]["ic"] | "", sizeof(k.icon));
-      k.tone = arr[i]["c"] | 0;
-      k.hasBg = !arr[i]["bg"].isNull();
-      k.bg = arr[i]["bg"] | 0;
-      k.used = k.label[0] != 0;
+      fillKey(k, arr[i]);
     }
     page = 0;
     pressed = -1;
@@ -428,7 +445,14 @@ static void pollTouch() {
   bool touching = lcd.getTouch(&tx, &ty) > 0;
   uint32_t now = millis();
   if (touching) {
-    lastTouchMs = now;
+    lastTouchMs = lastActiveMs = now;
+    if (dimmed) {
+      // The first touch on a dimmed screen only wakes it.
+      dimmed = false;
+      lcd.setBrightness(BRIGHT);
+      pressed = -3;
+      return;
+    }
     if (pressed != -1 || ty < headerH()) return;
     if (ty >= lcd.height() - navH()) {
       navBtn = constrain((int)(tx / (lcd.width() / 3)), 0, 2);
@@ -453,7 +477,7 @@ static void pollTouch() {
     // 60ms of no contact before release, resistive panels flicker.
     if (pressed == -2)
       drawNav(-1);
-    else
+    else if (pressed >= 0)
       drawKey(pressed, false);
     pressed = -1;
   }
@@ -465,7 +489,7 @@ void setup() {
   prefs.begin("morphpad", false);
   lcd.init();
   lcd.setRotation(PAD_ROTATION);
-  lcd.setBrightness(200);
+  lcd.setBrightness(BRIGHT);
   startWifi();
   drawWaiting();
   sendHello(Serial);
@@ -482,6 +506,10 @@ void loop() {
     layoutId = 0;
     host = &Serial;
     drawWaiting();
+  }
+  if (dimAfterS > 0 && !dimmed && now - lastActiveMs > (uint32_t)dimAfterS * 1000) {
+    dimmed = true;
+    lcd.setBrightness(DIM);
   }
   if (!hostUp && now - lastHelloMs > 5000) {
     sendHello(Serial);

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -66,13 +67,13 @@ func parseCombo(s string) (code uint16, flags uint64, err error) {
 
 func (s Step) validate() error {
 	n := 0
-	for _, set := range []bool{s.Keys != "", s.Type != "", s.Shell != "", s.Shortcut != "", s.AppleScript != "", s.Wait > 0} {
+	for _, set := range []bool{s.Keys != "", s.Type != "", s.Shell != "", s.Shortcut != "", s.AppleScript != "", s.Wait > 0, s.Open != "", s.URL != "", s.Goto != ""} {
 		if set {
 			n++
 		}
 	}
 	if n != 1 {
-		return fmt.Errorf("each step needs exactly one of keys/type/shell/shortcut/applescript/wait")
+		return fmt.Errorf("each step needs exactly one of keys/type/shell/shortcut/applescript/wait/open/url/goto")
 	}
 	if s.Keys != "" {
 		_, _, err := parseCombo(s.Keys)
@@ -83,31 +84,47 @@ func (s Step) validate() error {
 
 // Runner executes macros one at a time so two quick taps never interleave.
 type Runner struct {
-	q      chan Steps
+	q      chan job
 	dryRun bool
+	dir    string       // working directory for shell steps, so scripts/ resolves
+	Goto   func(string) // layout switch, handled by the daemon rather than the OS
+}
+
+type job struct {
+	steps Steps
+	done  func()
 }
 
 func NewRunner(dry bool) *Runner {
-	r := &Runner{q: make(chan Steps, 16), dryRun: dry}
+	r := &Runner{q: make(chan job, 16), dryRun: dry}
 	go func() {
-		for steps := range r.q {
-			for _, s := range steps {
+		for j := range r.q {
+			for _, s := range j.steps {
 				r.step(s)
+			}
+			if j.done != nil {
+				j.done()
 			}
 		}
 	}()
 	return r
 }
 
-func (r *Runner) Run(s Steps) {
+func (r *Runner) Run(s Steps, done func()) {
 	select {
-	case r.q <- s:
+	case r.q <- job{s, done}:
 	default:
 		log.Printf("action queue full, dropped a press")
 	}
 }
 
 func (r *Runner) step(s Step) {
+	if s.Goto != "" {
+		if r.Goto != nil {
+			r.Goto(s.Goto)
+		}
+		return
+	}
 	if r.dryRun {
 		log.Printf("dry-run: %+v", s)
 		return
@@ -120,7 +137,13 @@ func (r *Runner) step(s Step) {
 	case s.Type != "":
 		typeText(s.Type)
 	case s.Shell != "":
-		run(exec.Command("/bin/zsh", "-lc", s.Shell))
+		c := exec.Command(userShell(), "-lc", s.Shell)
+		c.Dir = r.dir
+		run(c)
+	case s.Open != "":
+		run(exec.Command("open", "-a", s.Open))
+	case s.URL != "":
+		run(exec.Command("open", s.URL))
 	case s.Shortcut != "":
 		run(exec.Command("shortcuts", "run", s.Shortcut))
 	case s.AppleScript != "":
@@ -134,4 +157,12 @@ func run(c *exec.Cmd) {
 	if out, err := c.CombinedOutput(); err != nil {
 		log.Printf("%s failed: %v: %s", c.Path, err, strings.TrimSpace(string(out)))
 	}
+}
+
+// userShell is zsh on a Mac. The fallback only matters off macOS.
+func userShell() string {
+	if _, err := os.Stat("/bin/zsh"); err == nil {
+		return "/bin/zsh"
+	}
+	return "/bin/sh"
 }

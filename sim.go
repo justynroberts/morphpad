@@ -72,6 +72,15 @@ func runSim(args []string) {
 			switch l.T {
 			case "ping":
 				fmt.Fprintln(c, `{"t":"pong"}`)
+			case "key":
+				var k wireKeyUpdate
+				if json.Unmarshal(sc.Bytes(), &k) == nil {
+					bg := ""
+					if k.Bg != nil {
+						bg = fmt.Sprintf(" #%06X", *k.Bg)
+					}
+					fmt.Printf("  key %d -> %q / %q [%s] tone %d%s\n", k.I+1, k.L, k.S, k.Ic, k.C, bg)
+				}
 			case "icon":
 				nIcons++
 			case "iconclear":

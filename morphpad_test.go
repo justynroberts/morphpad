@@ -75,7 +75,7 @@ func TestAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := c.All()
-	if len(all) != 4 || all[3].Name != "Terminal / ssh" {
+	if len(all) != 5 || all[1].Name != "System" || all[4].Name != "Terminal / ssh" {
 		t.Fatalf("unexpected menu: %+v", all)
 	}
 	if c.Cols*c.Rows != 4 {
@@ -100,6 +100,13 @@ func TestIcons(t *testing.T) {
 			} else if st.message(k.Icon, 40) == nil {
 				t.Errorf("key %q: icon %q missing from icons/", k.Label, k.Icon)
 			}
+			if k.Live != nil {
+				for _, ls := range k.Live.States {
+					if ls.Icon != "" && st.message(ls.Icon, 40) == nil {
+						t.Errorf("key %q: state icon %q missing from icons/", k.Label, ls.Icon)
+					}
+				}
+			}
 		}
 	}
 	for _, r := range c.All() {
@@ -110,5 +117,52 @@ func TestIcons(t *testing.T) {
 	}
 	if st.message("crosshair", 40) == nil {
 		t.Error("crosshair icon missing")
+	}
+}
+
+func TestLiveRender(t *testing.T) {
+	c, err := ParseConfig([]byte(`{"default":{"keys":[
+	  {"label":"sound","icon":"a","do":{"keys":"f1"},"live":{"shell":"x","states":[
+	    {"match":"true","label":"muted","icon":"b","tone":"warn"},
+	    {"match":"false","sub":"on","color":"#00FF00"}]}},
+	  {"label":"git","live":{"shell":"y"}},
+	  {"label":"n","live":{"shell":"z","into":"label"}}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newLiveEngine(".")
+	k := c.Default.Keys
+	if got := renderKey(k[0], e); got.Label != "sound" || got.Icon != "a" {
+		t.Errorf("no value yet should render the base key, got %+v", got)
+	}
+	e.vals["sh:x"] = "true"
+	if got := renderKey(k[0], e); got.Label != "muted" || got.Icon != "b" || got.Tone != "warn" || got.Sub != "true" {
+		t.Errorf("true state: %+v", got)
+	}
+	e.vals["sh:x"] = "false"
+	if got := renderKey(k[0], e); got.Label != "sound" || got.Sub != "on" || got.Color != "#00FF00" {
+		t.Errorf("false state: %+v", got)
+	}
+	e.vals["sh:y"] = "main\n3 changed\ndirty"
+	if got := renderKey(k[1], e); got.Label != "main" || got.Sub != "3 changed" {
+		t.Errorf("two lines: %+v", got)
+	}
+	e.vals["sh:z"] = "42"
+	if got := renderKey(k[2], e); got.Label != "42" {
+		t.Errorf("into label: %+v", got)
+	}
+	if got := padText("  Beyoncé – “Déjà Vu” (Live at Wembley) 日本 "); got != "Beyonce - \"Deja Vu\"" {
+		t.Errorf("padText: %q", got)
+	}
+}
+
+func TestGotoValidation(t *testing.T) {
+	bad := `{"default":{"keys":[{"label":"x","do":{"goto":"Nowhere"}}]}}`
+	if _, err := ParseConfig([]byte(bad)); err == nil {
+		t.Error("want error for goto to a missing layout")
+	}
+	ok := `{"default":{"keys":[{"label":"x","do":{"goto":"sys"}}]},"layouts":[{"name":"Sys","keys":[{"label":"b","do":{"goto":"auto"}}]}]}`
+	if _, err := ParseConfig([]byte(ok)); err != nil {
+		t.Error(err)
 	}
 }

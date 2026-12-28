@@ -3,6 +3,7 @@
   // Wireless: "tcp:morphpad.local:7791". Both, USB preferred: "auto,tcp:morphpad.local:7791".
   "port": "auto",
   "theme": "dark",        // dark | light
+  "dim_after": 120,       // seconds without a touch before the pad dims, 0 = never
 
   // Four big keys per page. A layout can hold up to 32 keys; the rest spill onto
   // further pages, reached with the pad's back/forward buttons. Put the ones you
@@ -11,22 +12,106 @@
   "rows": 2,
   "poll_ms": 200,
 
-  // Each key is a solid tile with a big icon. "icon" is a PNG name from icons/ (Phosphor fill set,
-  // drop your own PNGs with transparency in there). "tone" picks a stock fill: accent | warn | dim.
-  // "color": "#1F6FEB" sets any fill you like.
-  // "do" is one step or a list of steps: keys, type, shell, shortcut, applescript, wait (ms).
+  // This file is reloaded when you save it. A typo is logged and the old config stays.
+  //
+  // A key:   label, sub (small hint), icon (PNG name from icons/), tone (accent | warn | dim)
+  //          or color ("#1F6FEB"), and do.
+  // do:      one step or a list. keys, type, shell, open (app), url, shortcut, applescript,
+  //          wait (ms), goto (another layout's name, or "auto").
+  // live:    makes the key dynamic. "shell" (or "builtin": "clock") is polled every "every"
+  //          seconds while the key is on the pad. One line of output fills sub, two lines
+  //          fill label and sub. "states" restyle the tile when "match" (a regex over the
+  //          whole output) hits: label, sub, icon, tone, color. After any press the live
+  //          keys refresh straight away, which is what makes toggles feel like toggles.
+  //          Shell commands run from this file's folder, so scripts/ resolves.
 
   "default": {
     "name": "Desktop",
     "keys": [
-      { "label": "terminal", "icon": "terminal-window", "sub": "open",      "tone": "accent", "do": { "shell": "open -a Terminal" } },
-      { "label": "mission", "icon": "squares-four",  "sub": "ctrl+up",   "do": { "keys": "ctrl+up" } },
-      { "label": "spotlight", "icon": "magnifying-glass","sub": "cmd+space", "do": { "keys": "cmd+space" } },
-      { "label": "shot", "icon": "camera",     "sub": "region",    "do": { "keys": "cmd+shift+4" } },
+      { "label": "clock", "icon": "clock", "do": { "open": "Calendar" },
+        "live": { "builtin": "clock", "every": 10 } },
 
-      { "label": "lock", "icon": "lock",     "sub": "screen",    "tone": "warn", "do": { "keys": "ctrl+cmd+q" } }
+      { "label": "music", "icon": "music-notes", "do": { "shell": "sh scripts/media.sh playpause" },
+        "live": { "shell": "sh scripts/media.sh status", "every": 3, "states": [
+          { "match": "playing$", "icon": "pause", "tone": "accent" },
+          { "match": "paused$",  "icon": "play" },
+          { "match": "stopped$", "icon": "music-notes", "tone": "dim" } ] } },
+
+      { "label": "sound", "icon": "speaker-high",
+        "do": { "applescript": "set volume output muted (not (output muted of (get volume settings)))" },
+        "live": { "shell": "osascript -e 'output muted of (get volume settings)'", "every": 4, "states": [
+          { "match": "true",  "label": "muted", "sub": "tap to unmute", "icon": "speaker-x", "tone": "warn" },
+          { "match": "false", "label": "sound", "sub": "tap to mute" } ] } },
+
+      { "label": "mic", "icon": "microphone",
+        "do": { "applescript": "if input volume of (get volume settings) is 0 then\nset volume input volume 75\nelse\nset volume input volume 0\nend if" },
+        "live": { "shell": "osascript -e 'input volume of (get volume settings)'", "every": 4, "states": [
+          { "match": "^0$", "label": "mic off", "sub": "tap to unmute", "icon": "microphone-slash", "tone": "warn" },
+          { "match": ".",   "label": "mic on",  "sub": "tap to mute", "color": "#2DA44E" } ] } },
+
+      { "label": "next", "sub": "track", "icon": "skip-forward", "do": { "shell": "sh scripts/media.sh next" } },
+      { "label": "vol -", "icon": "speaker-low",
+        "do": { "applescript": "set volume output volume ((output volume of (get volume settings)) - 10)" },
+        "live": { "shell": "echo \"$(osascript -e 'output volume of (get volume settings)')%\"", "every": 4 } },
+      { "label": "vol +", "icon": "speaker-high",
+        "do": { "applescript": "set volume output volume ((output volume of (get volume settings)) + 10)" },
+        "live": { "shell": "echo \"$(osascript -e 'output volume of (get volume settings)')%\"", "every": 4 } },
+      { "label": "system", "sub": "folder", "icon": "gauge", "color": "#1F6FEB", "do": { "goto": "System" } },
+
+      { "label": "terminal", "sub": "open", "icon": "terminal-window", "do": { "open": "Terminal" } },
+      { "label": "mission",  "sub": "ctrl+up", "icon": "squares-four", "do": { "keys": "ctrl+up" } },
+      { "label": "shot",     "sub": "region", "icon": "camera", "do": { "keys": "cmd+shift+4" } },
+      { "label": "lock",     "sub": "screen", "icon": "lock", "tone": "warn", "do": { "keys": "ctrl+cmd+q" } }
     ]
   },
+
+  // Folders: layouts that aren't tied to an app. Reach them with a goto step or the menu.
+  "layouts": [
+    {
+      "name": "System",
+      "icon": "gauge",
+      "keys": [
+        { "label": "load", "icon": "cpu", "do": { "open": "Activity Monitor" },
+          "live": { "shell": "sysctl -n vm.loadavg | awk '{print $2}'", "every": 5, "states": [
+            { "match": "^([4-9]|[0-9][0-9])\\.", "tone": "warn" } ] } },
+
+        { "label": "memory", "icon": "memory", "do": { "open": "Activity Monitor" },
+          "live": { "shell": "memory_pressure | awk -F': ' '/free percentage/ {print $2 \" free\"}'", "every": 10, "states": [
+            { "match": "^(1?[0-9])% free", "tone": "warn" } ] } },
+
+        { "label": "battery", "icon": "battery-full", "do": { "url": "x-apple.systempreferences:com.apple.preference.battery" },
+          "live": { "shell": "pmset -g batt | awk 'NR==2 {gsub(/;/,\"\"); print $3 \" \" $4}'", "every": 30, "states": [
+            { "match": " charging| charged", "icon": "battery-charging", "color": "#2DA44E" },
+            { "match": "^(1?[0-9])% ",      "icon": "battery-low", "tone": "warn" } ] } },
+
+        { "label": "back", "sub": "desktop", "icon": "arrow-left", "tone": "dim", "do": { "goto": "auto" } },
+
+        { "label": "disk", "icon": "hard-drives", "do": { "open": "Disk Utility" },
+          "live": { "shell": "df -h / | awk 'NR==2 {print $4 \" free\"}'", "every": 60 } },
+
+        { "label": "network", "icon": "wifi-high", "do": { "url": "x-apple.systempreferences:com.apple.Network-Settings.extension" },
+          "live": { "shell": "ipconfig getifaddr en0 || echo offline", "every": 10, "states": [
+            { "match": "offline", "icon": "wifi-slash", "tone": "warn" } ] } },
+
+        { "label": "docker", "icon": "cube", "do": { "open": "Docker" },
+          "live": { "shell": "n=$(docker ps -q 2>/dev/null | wc -l | tr -d ' '); echo \"$n running\"", "every": 10, "states": [
+            { "match": "^0 running", "tone": "dim" },
+            { "match": ".", "color": "#1F6FEB" } ] } },
+
+        { "label": "awake", "icon": "coffee",
+          "do": { "shell": "pkill -x caffeinate || (nohup caffeinate -d >/dev/null 2>&1 &)" },
+          "live": { "shell": "pgrep -x caffeinate >/dev/null && echo on || echo off", "every": 5, "states": [
+            { "match": "^on",  "label": "awake", "sub": "no sleep", "tone": "accent" },
+            { "match": "^off", "label": "awake", "sub": "off", "icon": "moon", "tone": "dim" } ] } },
+
+        { "label": "theme", "icon": "sun",
+          "do": { "applescript": "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode" },
+          "live": { "shell": "defaults read -g AppleInterfaceStyle 2>/dev/null || echo Light", "every": 5, "states": [
+            { "match": "Dark",  "label": "dark",  "sub": "tap for light", "icon": "moon" },
+            { "match": "Light", "label": "light", "sub": "tap for dark", "icon": "sun", "color": "#E8E4D8" } ] } }
+      ]
+    }
+  ],
 
   "apps": [
     {
@@ -34,20 +119,25 @@
       "name": "Terminal",
       "icon": "terminal-window",
       "keys": [
-        { "label": "status", "icon": "git-branch", "sub": "git",     "tone": "accent", "do": { "type": "git status -sb\n" } },
-        { "label": "clear", "icon": "broom",  "sub": "cmd+k",   "do": { "keys": "cmd+k" } },
-        { "label": "stop", "icon": "hand-palm",   "sub": "ctrl+c",  "tone": "warn", "do": { "keys": "ctrl+c" } },
-        { "label": "new tab", "icon": "plus-square","sub": "cmd+t",   "do": { "keys": "cmd+t" } },
+        // Shows the branch and change count of whatever directory the front tab is in.
+        { "label": "git", "sub": "status", "icon": "git-branch", "do": { "type": "git status -sb\n" },
+          "live": { "shell": "sh scripts/term-git.sh", "every": 3, "states": [
+            { "match": "dirty$", "tone": "accent" },
+            { "match": "clean$", "color": "#2DA44E" },
+            { "match": "none$",  "tone": "dim" } ] } },
+        { "label": "clear",  "icon": "broom", "sub": "cmd+k",   "do": { "keys": "cmd+k" } },
+        { "label": "stop",   "icon": "hand-palm", "sub": "ctrl+c",  "tone": "warn", "do": { "keys": "ctrl+c" } },
+        { "label": "new tab","icon": "plus-square", "sub": "cmd+t",   "do": { "keys": "cmd+t" } },
 
-        { "label": "diff", "icon": "git-diff", "color": "#1F6FEB",   "sub": "git",     "do": { "type": "git diff\n" } },
-        { "label": "pull", "icon": "arrow-down", "color": "#2DA44E",   "sub": "rebase",  "do": { "type": "git pull --rebase\n" } },
-        { "label": "log", "icon": "list-bullets",    "sub": "last 15", "do": { "type": "git log --oneline -15\n" } },
+        { "label": "diff",   "icon": "git-diff", "color": "#1F6FEB", "sub": "git",     "do": { "type": "git diff\n" } },
+        { "label": "pull",   "icon": "arrow-down", "color": "#2DA44E", "sub": "rebase",  "do": { "type": "git pull --rebase\n" } },
+        { "label": "log",    "icon": "list-bullets", "sub": "last 15", "do": { "type": "git log --oneline -15\n" } },
         { "label": "search", "icon": "magnifying-glass", "sub": "history", "do": { "keys": "ctrl+r" } },
 
-        { "label": "split", "icon": "columns",  "sub": "pane",    "do": { "keys": "cmd+d" } },
-        { "label": "close", "icon": "x-circle",  "sub": "cmd+w",   "tone": "warn", "do": { "keys": "cmd+w" } },
-        { "label": "prev", "icon": "caret-left",   "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+[" } },
-        { "label": "next", "icon": "caret-right",   "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } }
+        { "label": "split",  "icon": "columns", "sub": "pane",    "do": { "keys": "cmd+d" } },
+        { "label": "close",  "icon": "x-circle", "sub": "cmd+w",   "tone": "warn", "do": { "keys": "cmd+w" } },
+        { "label": "prev",   "icon": "caret-left", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+[" } },
+        { "label": "next",   "icon": "caret-right", "sub": "tab",     "tone": "dim", "do": { "keys": "cmd+shift+]" } }
       ],
       "contexts": [
         {
@@ -55,20 +145,20 @@
           "title": "\\b(nvim|vim|vi)\\b",
           "name": "vim",
           "keys": [
-            { "label": "save", "icon": "floppy-disk",   "sub": ":w",     "tone": "accent", "do": [ { "keys": "escape" }, { "type": ":w\n" } ] },
+            { "label": "save",   "icon": "floppy-disk", "sub": ":w",     "tone": "accent", "do": [ { "keys": "escape" }, { "type": ":w\n" } ] },
             { "label": "save+q", "icon": "check-circle", "sub": ":wq",    "do": [ { "keys": "escape" }, { "type": ":wq\n" } ] },
-            { "label": "undo", "icon": "arrow-u-up-left",   "sub": "u",      "do": [ { "keys": "escape" }, { "type": "u" } ] },
-            { "label": "find", "icon": "magnifying-glass",   "sub": "/",      "do": [ { "keys": "escape" }, { "type": "/" } ] },
+            { "label": "undo",   "icon": "arrow-u-up-left", "sub": "u",      "do": [ { "keys": "escape" }, { "type": "u" } ] },
+            { "label": "find",   "icon": "magnifying-glass", "sub": "/",      "do": [ { "keys": "escape" }, { "type": "/" } ] },
 
-            { "label": "quit", "icon": "sign-out",   "sub": ":q",     "do": [ { "keys": "escape" }, { "type": ":q\n" } ] },
-            { "label": "bail", "icon": "prohibit",   "sub": ":q!",    "tone": "warn", "do": [ { "keys": "escape" }, { "type": ":q!\n" } ] },
-            { "label": "redo", "icon": "arrow-u-up-right",   "sub": "ctrl+r", "do": [ { "keys": "escape" }, { "keys": "ctrl+r" } ] },
+            { "label": "quit",   "icon": "sign-out", "sub": ":q",     "do": [ { "keys": "escape" }, { "type": ":q\n" } ] },
+            { "label": "bail",   "icon": "prohibit", "sub": ":q!",    "tone": "warn", "do": [ { "keys": "escape" }, { "type": ":q!\n" } ] },
+            { "label": "redo",   "icon": "arrow-u-up-right", "sub": "ctrl+r", "do": [ { "keys": "escape" }, { "keys": "ctrl+r" } ] },
             { "label": "vsplit", "icon": "columns", "sub": ":vsp",   "do": [ { "keys": "escape" }, { "type": ":vsp\n" } ] },
 
-            { "label": "top", "icon": "arrow-line-up",    "sub": "gg",     "tone": "dim", "do": [ { "keys": "escape" }, { "type": "gg" } ] },
+            { "label": "top",    "icon": "arrow-line-up", "sub": "gg",     "tone": "dim", "do": [ { "keys": "escape" }, { "type": "gg" } ] },
             { "label": "bottom", "icon": "arrow-line-down", "sub": "G",      "tone": "dim", "do": [ { "keys": "escape" }, { "type": "G" } ] },
-            { "label": "buf -", "icon": "caret-left",  "sub": ":bp",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bp\n" } ] },
-            { "label": "buf +", "icon": "caret-right",  "sub": ":bn",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bn\n" } ] }
+            { "label": "buf -",  "icon": "caret-left", "sub": ":bp",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bp\n" } ] },
+            { "label": "buf +",  "icon": "caret-right", "sub": ":bn",    "tone": "dim", "do": [ { "keys": "escape" }, { "type": ":bn\n" } ] }
           ]
         },
         {
@@ -76,18 +166,18 @@
           "name": "ssh",
           "keys": [
             { "label": "REMOTE", "icon": "cloud", "sub": "uptime", "tone": "accent", "do": { "type": "hostname; uptime\n" } },
-            { "label": "disk", "icon": "hard-drives",   "sub": "df -h",  "do": { "type": "df -h\n" } },
+            { "label": "disk",   "icon": "hard-drives", "sub": "df -h",  "do": { "type": "df -h\n" } },
             { "label": "memory", "icon": "memory", "sub": "free -h","do": { "type": "free -h\n" } },
-            { "label": "stop", "icon": "hand-palm",   "sub": "ctrl+c", "tone": "warn", "do": { "keys": "ctrl+c" } },
+            { "label": "stop",   "icon": "hand-palm", "sub": "ctrl+c", "tone": "warn", "do": { "keys": "ctrl+c" } },
 
-            { "label": "procs", "icon": "cpu",  "sub": "top 15",   "do": { "type": "ps aux --sort=-%cpu | head -15\n" } },
+            { "label": "procs",  "icon": "cpu", "sub": "top 15",   "do": { "type": "ps aux --sort=-%cpu | head -15\n" } },
             { "label": "errors", "icon": "bug", "sub": "journal",  "do": { "type": "journalctl -p err -n 40 --no-pager\n" } },
             { "label": "failed", "icon": "warning", "sub": "systemd",  "do": { "type": "systemctl --failed\n" } },
-            { "label": "ports", "icon": "plugs",  "sub": "ss -tlnp", "do": { "type": "ss -tlnp\n" } },
+            { "label": "ports",  "icon": "plugs", "sub": "ss -tlnp", "do": { "type": "ss -tlnp\n" } },
 
             { "label": "docker", "icon": "cube", "sub": "ps",     "do": { "type": "docker ps\n" } },
-            { "label": "clear", "icon": "broom",  "sub": "cmd+k",  "do": { "keys": "cmd+k" } },
-            { "label": "exit", "icon": "door-open",   "sub": "logout", "tone": "warn", "do": { "type": "exit\n" } }
+            { "label": "clear",  "icon": "broom", "sub": "cmd+k",  "do": { "keys": "cmd+k" } },
+            { "label": "exit",   "icon": "door-open", "sub": "logout", "tone": "warn", "do": { "type": "exit\n" } }
           ]
         }
       ]
