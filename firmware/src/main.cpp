@@ -174,6 +174,9 @@ static void drawKey(int slot, bool down) {
     textLeft = x + pad + ic->w + pad;
   }
   lcd.setFont(labelFont());
+  // Live labels (track titles, branch names) can run long: step down a size before clipping.
+  if (lcd.textWidth(k.label) > w - 2 * pad)
+    lcd.setFont(big() ? (const lgfx::IFont *)&fonts::FreeSansBold12pt7b : (const lgfx::IFont *)&fonts::Font2);
   lcd.setTextColor(ink);
   lcd.setTextDatum(lgfx::bottom_left);
   lcd.drawString(k.label, x + pad, y + h - pad + (big() ? 6 : 3));
