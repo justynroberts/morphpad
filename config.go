@@ -90,10 +90,11 @@ type NamedLayout struct {
 }
 
 type Context struct {
-	Title string `json:"title,omitempty"` // regex against the window title
-	URL   string `json:"url,omitempty"`   // regex against the active tab's URL (browsers)
-	Name  string `json:"name,omitempty"`
-	Keys  []*Key `json:"keys"`
+	Title string   `json:"title,omitempty"` // regex against the window title
+	URL   string   `json:"url,omitempty"`   // regex against the active tab's URL (browsers)
+	Name  string   `json:"name,omitempty"`
+	Keys  []*Key   `json:"keys"`
+	Use   []string `json:"use,omitempty"` // folders whose keys are appended
 	re    *regexp.Regexp
 	ure   *regexp.Regexp
 }
@@ -104,11 +105,14 @@ type App struct {
 	Name     string    `json:"name"`
 	Icon     string    `json:"icon,omitempty"` // shown in the layout menu
 	Keys     []*Key    `json:"keys"`
+	Use      []string  `json:"use,omitempty"` // folders whose keys are appended, e.g. shared prompts
 	Contexts []Context `json:"contexts,omitempty"`
 }
 
-// fileLayout is what a file in layouts/ holds: an app, a web app (url or
-// title set at the top level, matched in any browser), or a folder.
+// fileLayout is what a file in layouts/ holds: an app (bundle), a web app
+// (url at the top level, matched in any browser), both at once for something
+// that ships as a desktop app and a site, one window of an app (bundle plus
+// title), or a folder (none of those).
 type fileLayout struct {
 	App
 	URL   string `json:"url,omitempty"`
@@ -262,19 +266,33 @@ func LoadConfig(path string) (*Config, error) {
 		if fl.Name == "" {
 			fl.Name = strings.TrimSuffix(filepath.Base(f), ".json")
 		}
+		native := fl.Bundle != "" || len(fl.Bundles) > 0
+		var allBrowsers []string
+		for b := range browsers {
+			allBrowsers = append(allBrowsers, b)
+		}
+		sort.Strings(allBrowsers)
 		switch {
-		case fl.URL != "" || fl.Title != "":
-			// A web app (or one window of an app): the whole file is one context.
-			a := App{Bundle: fl.Bundle, Bundles: fl.Bundles, Name: fl.Name, Icon: fl.Icon}
-			if a.Bundle == "" && len(a.Bundles) == 0 {
-				for b := range browsers {
-					a.Bundles = append(a.Bundles, b)
-				}
-				sort.Strings(a.Bundles)
+		case fl.URL != "":
+			// The site, in any browser. The whole file is one context.
+			web := Context{URL: fl.URL, Keys: fl.Keys, Use: fl.Use}
+			if !native {
+				web.Title = fl.Title
 			}
-			a.Contexts = append([]Context{{URL: fl.URL, Title: fl.Title, Keys: fl.Keys}}, fl.Contexts...)
+			c.Apps = append(c.Apps, App{Bundles: allBrowsers, Name: fl.Name, Icon: fl.Icon,
+				Contexts: append([]Context{web}, fl.Contexts...)})
+			if native {
+				c.Apps = append(c.Apps, App{Bundle: fl.Bundle, Bundles: fl.Bundles, Name: fl.Name, Icon: fl.Icon, Keys: fl.Keys, Use: fl.Use})
+			}
+		case fl.Title != "":
+			// One window of an app (or a page title in any browser).
+			a := App{Bundle: fl.Bundle, Bundles: fl.Bundles, Name: fl.Name, Icon: fl.Icon}
+			if !native {
+				a.Bundles = allBrowsers
+			}
+			a.Contexts = append([]Context{{Title: fl.Title, Keys: fl.Keys, Use: fl.Use}}, fl.Contexts...)
 			c.Apps = append(c.Apps, a)
-		case fl.Bundle != "" || len(fl.Bundles) > 0:
+		case native:
 			c.Apps = append(c.Apps, fl.App)
 		default:
 			if len(fl.Contexts) > 0 {
@@ -332,6 +350,35 @@ func (c *Config) finish() error {
 		}
 		if err := c.checkKeys(l.Name, l.Keys); err != nil {
 			return err
+		}
+	}
+	// "use" pulls a folder's keys onto the end of a layout, so shared sets
+	// (prompt snippets, say) are written once.
+	expand := func(where string, keys []*Key, use []string) ([]*Key, error) {
+		for _, name := range use {
+			found := false
+			for i := range c.Layouts {
+				if strings.EqualFold(c.Layouts[i].Name, name) {
+					keys = append(append([]*Key{}, keys...), c.Layouts[i].Keys...)
+					found = true
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("config: %s: use %q is not a folder", where, name)
+			}
+		}
+		return keys, nil
+	}
+	for i := range c.Apps {
+		a := &c.Apps[i]
+		var err error
+		if a.Keys, err = expand(a.Name, a.Keys, a.Use); err != nil {
+			return err
+		}
+		for j := range a.Contexts {
+			if a.Contexts[j].Keys, err = expand(a.Name, a.Contexts[j].Keys, a.Contexts[j].Use); err != nil {
+				return err
+			}
 		}
 	}
 	for i := range c.Apps {
@@ -467,8 +514,22 @@ func (c *Config) Resolve(bundle, title, url string) Resolved {
 	return Resolved{Sig: "default", Name: c.Default.Name, Icon: c.Default.Icon, Keys: c.Default.Keys}
 }
 
-// All lists every layout in the config, in menu order.
+// All lists every layout in the config, in menu order. A layout that exists
+// as both a desktop app and a site shows up once.
 func (c *Config) All() []Resolved {
+	all := c.all()
+	seen := map[string]bool{}
+	out := all[:0]
+	for _, r := range all {
+		if !seen[r.Name] {
+			seen[r.Name] = true
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (c *Config) all() []Resolved {
 	out := []Resolved{{Sig: "default", Name: c.Default.Name, Icon: c.Default.Icon, Keys: c.Default.Keys}}
 	for i := range c.Layouts {
 		l := &c.Layouts[i]

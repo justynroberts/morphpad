@@ -39,6 +39,21 @@ holds settings and the default layout. Save any of them and the pad updates.
 
 ### Learn mode
 
+**From the pad:** tap menu, then **learn**. The pad switches to a learning
+screen and the daemon starts watching. Use your app's shortcuts as normal: your
+app keeps focus, and the status tile echoes each one with its menu name as you
+press it. Then tap:
+
+- **done** to file everything it saw into `layouts/<app>.json`. The pad drops
+  back to following focus and your new keys are there a second later.
+- **all menus** to also take every shortcut in the front app's menu bar.
+- **cancel** to throw the session away.
+
+Labels and icons are guessed from the menu names. Tidy them up in the file
+afterwards. The daemon's log shows what was captured.
+
+**From a terminal**, when you'd rather name each key as you go:
+
     ./morphpad learn
 
 Switch to your app and use the shortcuts you want on the pad. Come back to the
@@ -55,8 +70,10 @@ a first pass on an app you wrote yourself: trim the file down afterwards.
 
 Things that bite:
 
-- Watching the keyboard needs Input Monitoring permission for your terminal, on
-  top of Accessibility. `-menus` only needs Accessibility.
+- Watching the keyboard needs Input Monitoring permission, on top of
+  Accessibility: for your terminal, or for the morphpad binary itself if it
+  runs at login. Without it the pad's status tile says so, and "all menus"
+  (which only needs Accessibility) still works.
 - It records key combinations (anything with cmd, ctrl or alt, and function
   keys), never plain typing, and nothing leaves the machine.
 - When learn mode adds to an existing layout file it rewrites it, and comments
@@ -81,6 +98,11 @@ A layout file is an app (`bundle`, or `bundles` for several sharing one layout),
 a web app or single window (`url` or `title` at the top level), or a folder
 (none of those). Contexts match on `title`, `url`, or both.
 
+`"use": ["Prompts"]` on a layout appends a folder's keys to it. The shipped
+Claude and ChatGPT layouts do this to share one set of prompt tiles, so you
+edit `layouts/prompts.json` once. A file with both a `bundle` and a `url`
+covers the desktop app and the site in one go.
+
 Per key, on top of `do`:
 
 - `"hold": { ... }` runs on a long press. The tile gets a corner notch.
@@ -100,6 +122,21 @@ So a test runner, a deploy script or an app you're building can light up its
 own tile. The API listens on localhost only. It can set display values, switch
 layout (`POST /goto/<name>`) and report state (`GET /state`); it can't run
 macros. Set `"api": "off"` to disable it.
+
+## Shipped layouts
+
+| File | Follows |
+|---|---|
+| `terminal.json` | Terminal, with vim and ssh contexts and a live git tile |
+| `claude-code.json` | Claude Code in a terminal: stop, mode, approve, common asks |
+| `claude.json` | Claude desktop app and claude.ai, plus the shared prompts |
+| `chatgpt.json` | ChatGPT desktop app and chatgpt.com, plus the shared prompts |
+| `prompts.json` | the shared prompt tiles: tap sends, hold types without sending |
+| `ableton-live.json` | Ableton Live transport, tracks, editing, views |
+| `system.json` | the System folder of live stats and toggles |
+
+Treat the app shortcuts in these as a starting point. Apps move their
+shortcuts around between versions; learn mode reads the real ones.
 
 ## Permissions
 
@@ -239,7 +276,7 @@ Window. Run the daemon with `-v` to see the exact titles it's matching against.
 
 ## Status
 
-v0.5. The daemon, config, protocol, TCP transport, icons, live keys, folders,
+v0.6. The daemon, config, protocol, TCP transport, icons, live keys, folders,
 hot reload, push API, hold, confirm, the layout tooling and simulator are tested on
 Linux with the focus watcher stubbed. The macOS cgo layer (`darwin.go`,
 `serial_darwin.go`), the firmware and the macOS commands behind the shipped live

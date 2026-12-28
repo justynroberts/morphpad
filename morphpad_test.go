@@ -72,7 +72,29 @@ func TestAll(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := c.All()
-	if len(all) != 6 || all[1].Name != "System" || all[2].Name != "Ableton" || all[5].Name != "Terminal / ssh" {
+	var names []string
+	for _, r := range all {
+		names = append(names, r.Name)
+	}
+	if got := strings.Join(names, ","); got != "Desktop,Prompts,System,Ableton,ChatGPT,Claude Code,Claude,Terminal,Terminal / vim,Terminal / ssh" {
+		t.Fatalf("menu order: %s", got)
+	}
+	for _, tc := range []struct{ bundle, title, url, want string }{
+		{"com.anthropic.claudefordesktop", "Claude", "", "Claude"},
+		{"com.google.Chrome", "x", "https://claude.ai/chat/1", "Claude"},
+		{"com.apple.Safari", "x", "https://chatgpt.com/", "ChatGPT"},
+		{"com.apple.Terminal", "justyn — claude — 80×24", "", "Claude Code"},
+		{"com.apple.Terminal", "justyn — vim — 80×24", "", "Terminal / vim"},
+		{"com.google.Chrome", "x", "https://news.bbc.co.uk", "Desktop"},
+	} {
+		if got := c.Resolve(tc.bundle, tc.title, tc.url).Name; got != tc.want {
+			t.Errorf("%s %q %s: got %q want %q", tc.bundle, tc.title, tc.url, got, tc.want)
+		}
+	}
+	if n := len(c.Resolve("com.anthropic.claudefordesktop", "", "").Keys); n != 12 {
+		t.Errorf("Claude should be its 4 keys plus the 8 shared prompts, got %d", n)
+	}
+	if false {
 		t.Fatalf("unexpected menu: %+v", all)
 	}
 	if c.Cols*c.Rows != 4 {

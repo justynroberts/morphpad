@@ -1,0 +1,16 @@
+// Claude: the desktop app and claude.ai in any browser share this layout.
+// The two shortcuts below are the web app's as I know them; if either does nothing in your
+// version, tap menu > learn on the pad with Claude in front and it will file the real ones.
+{
+  "bundle": "com.anthropic.claudefordesktop",
+  "url": "claude\\.ai",
+  "name": "Claude",
+  "icon": "chat-circle-dots",
+  "keys": [
+    { "label": "new chat", "sub": "cmd+shift+o", "icon": "plus-square", "tone": "accent", "do": { "keys": "cmd+shift+o" } },
+    { "label": "search",   "sub": "cmd+k", "icon": "magnifying-glass", "do": { "keys": "cmd+k" } },
+    { "label": "paste",    "sub": "clipboard", "icon": "clipboard", "do": { "keys": "cmd+v" } },
+    { "label": "stop",     "sub": "esc", "icon": "hand-palm", "tone": "warn", "do": { "keys": "escape" } }
+  ],
+  "use": ["Prompts"]
+}

@@ -1,0 +1,32 @@
+// Prompt snippets shared by the AI layouts (they pull this in with "use").
+// Tap sends the prompt. Hold types it without sending, so you can add to it.
+// These are starting points: rewrite them in your own words.
+{
+  "name": "Prompts",
+  "icon": "chat-text",
+  "keys": [
+    { "label": "review", "sub": "hold: no send", "icon": "detective", "color": "#8250DF",
+      "do":   { "type": "Review this critically. What is wrong, risky or missing? Be specific.\n" },
+      "hold": { "type": "Review this critically. What is wrong, risky or missing? Be specific. " } },
+    { "label": "shorter", "sub": "hold: no send", "icon": "scissors",
+      "do":   { "type": "Make that shorter. Keep the substance, cut the padding.\n" },
+      "hold": { "type": "Make that shorter. Keep the substance, cut the padding. " } },
+    { "label": "explain", "sub": "hold: no send", "icon": "list-bullets",
+      "do":   { "type": "Explain that step by step, with the reasoning for each step.\n" },
+      "hold": { "type": "Explain that step by step, with the reasoning for each step. " } },
+    { "label": "continue", "sub": "keep going", "icon": "arrow-right", "tone": "accent",
+      "do": { "type": "Continue.\n" } },
+
+    { "label": "summarise", "sub": "hold: no send", "icon": "text-align-left",
+      "do":   { "type": "Summarise this in five bullet points, most important first.\n" },
+      "hold": { "type": "Summarise this in five bullet points, most important first. " } },
+    { "label": "as table", "sub": "hold: no send", "icon": "squares-four",
+      "do":   { "type": "Put that in a table.\n" },
+      "hold": { "type": "Put that in a table with these columns: " } },
+    { "label": "plain", "sub": "rewrite", "icon": "text-aa",
+      "do":   { "type": "Rewrite that in plain English, as you would say it to a colleague.\n" } },
+    { "label": "error", "sub": "paste after", "icon": "bug", "tone": "warn",
+      "do":   { "type": "That did not work. Here is the error:\n" },
+      "hold": { "type": "That did not work. Here is the error: " } }
+  ]
+}

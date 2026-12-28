@@ -1,0 +1,27 @@
+// Claude Code running in a terminal. Matched on the window title, so check what yours shows
+// with `morphpad watch` and adjust "title" if the pad doesn't switch when a session starts.
+// This file sorts before terminal.json, so it wins over the plain Terminal layout.
+{
+  "bundles": ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable"],
+  "title": "\\bclaude\\b",
+  "name": "Claude Code",
+  "icon": "terminal-window",
+  "keys": [
+    { "label": "stop",    "sub": "esc", "icon": "hand-palm", "tone": "warn", "do": { "keys": "escape" } },
+    { "label": "mode",    "sub": "shift+tab", "icon": "swap", "do": { "keys": "shift+tab" } },
+    { "label": "approve", "sub": "return", "icon": "check-circle", "color": "#2DA44E", "do": { "keys": "return" } },
+    { "label": "continue","sub": "keep going", "icon": "arrow-right", "tone": "accent", "do": { "type": "continue\n" } },
+
+    { "label": "tests",   "sub": "run and fix", "icon": "check-square", "do": { "type": "Run the tests and fix anything that fails.\n" } },
+    { "label": "commit",  "sub": "hold: push too", "icon": "git-commit",
+      "do":   { "type": "Commit this with a clear message.\n" },
+      "hold": { "type": "Commit this with a clear message, then push.\n" } },
+    { "label": "review",  "sub": "your diff", "icon": "detective", "color": "#8250DF", "do": { "type": "Review your own diff critically before we go on. What is wrong or missing?\n" } },
+    { "label": "explain", "sub": "what changed", "icon": "list-bullets", "do": { "type": "Explain what you changed and why, briefly.\n" } },
+
+    { "label": "plan",    "sub": "/plan", "icon": "list-bullets", "do": { "type": "/plan\n" } },
+    { "label": "tasks",   "sub": "ctrl+t", "icon": "check-square", "tone": "dim", "do": { "keys": "ctrl+t" } },
+    { "label": "clear",   "sub": "/clear", "icon": "broom", "tone": "warn", "confirm": true, "do": { "type": "/clear\n" } },
+    { "label": "exit",    "sub": "ctrl+d", "icon": "door-open", "tone": "warn", "confirm": true, "do": { "keys": "ctrl+d" } }
+  ]
+}

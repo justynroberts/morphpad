@@ -1,0 +1,22 @@
+// ChatGPT: the desktop app and chatgpt.com in any browser share this layout.
+// Shortcuts are from OpenAI's desktop app reference. The web app differs on a few (search,
+// sidebar), and the bundle id is the classic Mac app's: run `morphpad watch` with yours in
+// front and correct it here if the pad doesn't switch.
+{
+  "bundles": ["com.openai.chat"],
+  "url": "chatgpt\\.com|chat\\.openai\\.com",
+  "name": "ChatGPT",
+  "icon": "chats",
+  "keys": [
+    { "label": "new chat", "sub": "cmd+shift+o", "icon": "plus-square", "tone": "accent", "do": { "keys": "cmd+shift+o" } },
+    { "label": "search",   "sub": "chats", "icon": "magnifying-glass", "do": { "keys": "cmd+g" } },
+    { "label": "dictate",  "sub": "ctrl+shift+d", "icon": "microphone", "do": { "keys": "ctrl+shift+d" } },
+    { "label": "sidebar",  "sub": "cmd+b", "icon": "sidebar", "tone": "dim", "do": { "keys": "cmd+b" } },
+
+    { "label": "prev chat", "sub": "cmd+shift+[", "icon": "caret-left", "tone": "dim", "do": { "keys": "cmd+shift+[" } },
+    { "label": "next chat", "sub": "cmd+shift+]", "icon": "caret-right", "tone": "dim", "do": { "keys": "cmd+shift+]" } },
+    { "label": "find",      "sub": "in chat", "icon": "magnifying-glass", "do": { "keys": "cmd+f" } },
+    { "label": "commands",  "sub": "cmd+k", "icon": "command", "do": { "keys": "cmd+k" } }
+  ],
+  "use": ["Prompts"]
+}

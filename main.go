@@ -29,6 +29,8 @@ type state struct {
 	menu      bool
 	id        int
 
+	learn *learnSession // non-nil while the pad is in learn mode
+
 	armed   int // key waiting for its confirming second tap, -1 if none
 	armedID int
 	armedAt time.Time
@@ -44,7 +46,7 @@ func (s *state) menuLayout() Resolved {
 	if s.pinned == nil {
 		auto.Tone = "accent"
 	}
-	keys := []*Key{auto}
+	keys := []*Key{auto, {Label: "learn", Sub: "teach new keys", Icon: "magic-wand", Color: "#8250DF"}}
 	for _, r := range s.all {
 		if len(keys) == maxKeys {
 			break
@@ -65,6 +67,8 @@ func (s *state) menuLayout() Resolved {
 // current must be called with mu held.
 func (s *state) current() (r Resolved, pin, menu bool) {
 	switch {
+	case s.learn != nil:
+		return s.learn.layout(), false, false
 	case s.menu:
 		return s.menuLayout(), s.pinned != nil, true
 	case s.pinned != nil:
@@ -234,6 +238,7 @@ func main() {
 		push()
 	}
 
+	lp := &padLearn{s: s, push: push, sendKey: sendKey}
 	link.OnConnect = func() { forget(0); push() }
 	link.OnMsg = func(m padMsg) {
 		switch m.T {
@@ -245,6 +250,10 @@ func main() {
 			log.Printf("pad: wifi %s %s", m.State, m.IP)
 		case "menu":
 			s.mu.Lock()
+			if s.learn != nil { // the learning screen has its own way out
+				s.mu.Unlock()
+				return
+			}
 			s.menu = !s.menu
 			s.id++
 			s.mu.Unlock()
@@ -256,13 +265,23 @@ func main() {
 				s.mu.Unlock()
 				return
 			}
+			if s.learn != nil {
+				s.mu.Unlock()
+				lp.press(m.I)
+				return
+			}
+			if s.menu && m.I == 1 {
+				s.mu.Unlock()
+				lp.start()
+				return
+			}
 			if s.menu {
 				switch {
 				case m.I == 0:
 					s.pinned = nil
 					log.Printf("menu: back to auto")
-				case m.I-1 < len(s.all):
-					t := s.all[m.I-1]
+				case m.I-2 < len(s.all):
+					t := s.all[m.I-2]
 					s.pinned = &t
 					log.Printf("menu: pinned %s", t.Name)
 				}
@@ -383,7 +402,7 @@ func main() {
 		changed := r.Sig != s.focus.Sig
 		s.lastFocus, s.focus = f, r
 		// The pad only redraws if it's actually following focus right now.
-		visible := changed && !s.menu && s.pinned == nil
+		visible := changed && !s.menu && s.pinned == nil && s.learn == nil
 		if visible {
 			s.id++
 		}
